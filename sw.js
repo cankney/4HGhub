@@ -1,4 +1,4 @@
-const CACHE_NAME = '4hghub-cache-v15';
+const CACHE_NAME = '4hghub-cache-v16';
 const ASSETS = [
   './',
   './index.html',

@@ -36,6 +36,38 @@ function escapeHtml(str) {
   return escapeHTML(str);
 }
 
+// Strict URL sanitizer for navigation links (blocks javascript:, data:, vbscript:)
+function sanitizeUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(apps\/|\/)[a-zA-Z0-9._\/-]+$/.test(trimmed)) return trimmed;
+  return '';
+}
+
+// Strict media URL sanitizer for images & PDFs (Firebase Storage, safe data URIs, or local assets)
+function sanitizeMediaUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (/^https:\/\/firebasestorage\.googleapis\.com\//i.test(trimmed)) return trimmed;
+  if (/^data:(image\/(jpeg|png|webp|gif)|application\/pdf);base64,[A-Za-z0-9+\/=]+$/i.test(trimmed)) return trimmed;
+  if (/^(assets\/|apps\/)[a-zA-Z0-9._\/-]+$/.test(trimmed)) return trimmed;
+  return '';
+}
+
+// Clear all cached corporate data on logout
+function clearAllCorporateLocalStorage() {
+  const keys = [
+    'HGS_ACTIVE_USER_ID', 'HGS_APPS', 'HGS_USERS', 'HGS_PERMISSIONS',
+    'HGS_BROADCASTS', 'HGS_SECTIONS', 'HGS_POLLS', 'HGS_SUGGESTIONS',
+    'HGS_FORKLIFT_CONFIG', 'HGS_FORKLIFT_CHECKLISTS_LOCAL', 'HGS_RECEIPTS_LOCAL',
+    'HGS_ID_TOKEN', 'waretrack_4hg_twin_state_v9'
+  ];
+  keys.forEach(k => {
+    try { localStorage.removeItem(k); } catch {}
+  });
+}
+
 // Icon SVGs library
 const SVG_ICONS = {
   box: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>`,
@@ -145,59 +177,18 @@ const DEFAULT_FORKLIFT_CONFIG = {
   fuel: 'Liquid Propane Gas (LP)',
   standardCapacity: '4,500 lbs @ 24" Load Center (189" Lift)',
   reducedCapacity: '4,000 lbs @ 30" Load Center (189" Lift)',
-  manualPath: 'assets/forklift/Toyota_Forklift_Operators_Manual.pdf',
+  manualPath: 'forklift/Toyota_Forklift_Operators_Manual.pdf',
   supervisorSignature: null,
-  supervisorName: 'Cole Ankney',
+  supervisorName: 'Safety Supervisor',
   supervisorTitle: 'Safety & Operations Supervisor',
   checklistItems: DEFAULT_CHECKLIST_ITEMS,
   checklistVersion: 1,
-  operators: [
-    {
-      id: 'op-1',
-      name: 'Cole Ankney',
-      role: 'Operator Trainer',
-      status: 'Certified',
-      certDate: '2025-06-15',
-      notes: 'Certified Forklift Operator Trainer — ANSI/ITSDF B56.1 & OSHA 29 CFR 1910.178 certified evaluator'
-    },
-    {
-      id: 'op-2',
-      name: 'John Smith',
-      role: 'Trainee',
-      status: 'In Progress',
-      certDate: '',
-      notes: 'Currently undergoing OSHA-compliant warehouse training and driving evaluation'
-    },
-    {
-      id: 'op-3',
-      name: 'Dave Miller',
-      role: 'Trainee',
-      status: 'In Progress',
-      certDate: '',
-      notes: 'Currently undergoing OSHA-compliant warehouse training and driving evaluation'
-    },
-    {
-      id: 'op-4',
-      name: 'Warehouse Operator 4',
-      role: 'Trainee',
-      status: 'In Progress',
-      certDate: '',
-      notes: 'Enrolled in certification training under Operator Trainer'
-    }
-  ]
+  operators: []
 };
 
-const DEFAULT_USERS = [
-  { id: 'XSGpEYIjdaTjxxAuuTZ6chMbe1I2', name: 'Cole Ankney', role: 'Admin', email: 'cole@4hgs.com' },
-  { id: 'user-sales', name: 'John Smith', role: 'Sales', email: 'john@4hgs.com' },
-  { id: 'user-shipping', name: 'Dave Miller', role: 'Shipping', email: 'dave@4hgs.com' }
-];
+const DEFAULT_USERS = [];
 
-const DEFAULT_PERMISSIONS = {
-  'XSGpEYIjdaTjxxAuuTZ6chMbe1I2': ['inventory', 'repairs', 'orders', 'crm', 'catalog', 'invoicing', 'ai-troubleshoot', 'folder-ops', 'gif-screenshot-maker', 'warehouse-3d', 'receipt-vault', 'health-benefits', 'benefits-docs', 'forklift-safety', 'forklift-checklist'],
-  'user-sales': ['orders', 'crm', 'catalog', 'folder-ops', 'gif-screenshot-maker', 'warehouse-3d', 'health-benefits', 'benefits-docs', 'forklift-safety', 'forklift-checklist'], 
-  'user-shipping': ['inventory', 'repairs', 'catalog', 'ai-troubleshoot', 'folder-ops', 'gif-screenshot-maker', 'warehouse-3d', 'health-benefits', 'benefits-docs', 'forklift-safety', 'forklift-checklist']
-};
+const DEFAULT_PERMISSIONS = {};
 
 const DEFAULT_BROADCASTS = [
   { id: 'b-1', title: 'Daily technician briefing', body: 'All repair dispatches must log parts inventory before 8:00 AM.', time: '08:15 AM' },
@@ -531,9 +522,10 @@ async function loadDatabaseFromFirestore() {
   setSyncState(true);
 
   try {
-    const isCole = auth.currentUser.email && (
-      auth.currentUser.email.toLowerCase() === 'cole@4hgs.com' ||
-      auth.currentUser.email.toLowerCase().includes('cole')
+    const isCole = Boolean(
+      auth.currentUser.email &&
+      auth.currentUser.emailVerified &&
+      auth.currentUser.email.toLowerCase() === 'cole@4hgs.com'
     );
 
     // Fetch primary collections, user document, and forkliftConfig in parallel (cuts network roundtrips ~70%)
@@ -1162,7 +1154,7 @@ function showToast(message, isSuccess = true) {
   const checkSVG = `<svg style="width:16px;height:16px;color:var(--accent-green)" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>`;
   const infoSVG = `<svg style="width:16px;height:16px;color:#ff3b30" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>`;
   
-  toast.innerHTML = `${isSuccess ? checkSVG : infoSVG} <span>${message}</span>`;
+  toast.innerHTML = `${isSuccess ? checkSVG : infoSVG} <span>${escapeHTML(message)}</span>`;
   container.appendChild(toast);
   
   setTimeout(() => {
@@ -1221,9 +1213,13 @@ function getActiveUser() {
 
 function isCurrentUserAdmin() {
   const activeUser = getActiveUser();
-  const isCole = (auth.currentUser && auth.currentUser.email === 'cole@4hgs.com') || (activeUser && activeUser.email === 'cole@4hgs.com');
-  const r = activeUser ? (activeUser.role || '').toLowerCase() : '';
-  const isPrivileged = r.includes('admin') || r.includes('president') || r.includes('boss') || r.includes('executive') || r.includes('chief');
+  const isCole = Boolean(
+    auth.currentUser &&
+    auth.currentUser.emailVerified &&
+    auth.currentUser.email.toLowerCase() === 'cole@4hgs.com'
+  );
+  const role = activeUser ? (activeUser.role || '') : '';
+  const isPrivileged = role === 'Admin' || role === 'El Presidente';
   return Boolean(isCole || isPrivileged);
 }
 
@@ -1302,10 +1298,11 @@ function saveUserCustomAppOrder() {
 // Dynamic Icon rendering helper
 function getIconMarkup(item) {
   if (item.icon && (item.icon.startsWith('http') || item.icon.startsWith('/') || item.icon.includes('.') || item.icon.includes('/'))) {
-    // Custom icon path/URL - render full size with fallback if broken
+    const safeIconSrc = sanitizeMediaUrl(item.icon) || (item.icon.startsWith('https://') ? item.icon : '');
     const fallbackSvg = SVG_ICONS[item.fallbackIcon] || SVG_ICONS.box;
+    if (!safeIconSrc) return fallbackSvg;
     return `
-      <img src="${item.icon}" class="app-custom-icon-img" style="width: 100%; height: 100%; object-fit: cover; position: absolute; top: 0; left: 0;" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+      <img src="${escapeHTML(safeIconSrc)}" class="app-custom-icon-img" style="width: 100%; height: 100%; object-fit: cover; position: absolute; top: 0; left: 0;" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
       <div class="app-icon-fallback" style="display:none; width:100%; height:100%; align-items:center; justify-content:center; position:absolute; top:0; left:0;">${fallbackSvg}</div>
     `.trim();
   }
@@ -1314,7 +1311,7 @@ function getIconMarkup(item) {
     const fallbackSvg = SVG_ICONS.favicon || SVG_ICONS.box;
     
     return `
-      <img src="${directFavicon}" class="app-favicon-img" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+      <img src="${escapeHTML(directFavicon)}" class="app-favicon-img" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
       <div class="app-icon-fallback" style="display:none; width:100%; height:100%; align-items:center; justify-content:center; position:absolute; top:0; left:0;">${fallbackSvg}</div>
     `.trim();
   }
@@ -1336,8 +1333,8 @@ function renderAuthHeader(user) {
     container.innerHTML = `
       <div class="user-profile-widget">
         <div class="user-profile-info">
-          <span class="user-profile-name">${activeUser ? activeUser.name : (user.displayName || user.email)}</span>
-          <span class="user-profile-role">${role}</span>
+          <span class="user-profile-name">${escapeHTML(activeUser ? activeUser.name : (user.displayName || user.email))}</span>
+          <span class="user-profile-role">${escapeHTML(role)}</span>
         </div>
         <button id="btn-logout" class="btn-ios" type="button" style="padding: 0.4rem 0.8rem; font-size: 0.75rem;">
           Sign Out
@@ -1346,7 +1343,7 @@ function renderAuthHeader(user) {
     `;
     
     document.getElementById('btn-logout').addEventListener('click', () => {
-      localStorage.removeItem('HGS_ACTIVE_USER_ID');
+      clearAllCorporateLocalStorage();
       state.activeUserId = null;
       signOut(auth).then(() => {
         showToast('Successfully signed out.');
@@ -1678,9 +1675,9 @@ function renderAppGrid() {
       const parts = firstSec.name.split(' ');
       if (parts.length > 1) {
         const lastWord = parts.pop();
-        mainToolbarTitle.innerHTML = `${parts.join(' ')} <span>${lastWord}</span>`;
+        mainToolbarTitle.innerHTML = `${escapeHTML(parts.join(' '))} <span>${escapeHTML(lastWord)}</span>`;
       } else {
-        mainToolbarTitle.innerHTML = `${firstSec.name}`;
+        mainToolbarTitle.textContent = firstSec.name;
       }
     }
 
@@ -1713,9 +1710,9 @@ function renderAppGrid() {
     const parts = section.name.split(' ');
     if (parts.length > 1) {
       const lastWord = parts.pop();
-      title.innerHTML = `${parts.join(' ')} <span>${lastWord}</span>`;
+      title.innerHTML = `${escapeHTML(parts.join(' '))} <span>${escapeHTML(lastWord)}</span>`;
     } else {
-      title.innerHTML = `${section.name}`;
+      title.textContent = section.name;
     }
     toolbar.appendChild(title);
 
@@ -1820,7 +1817,7 @@ function renderAppGrid() {
             }).join('')}
           </div>
         </div>
-        <div class="app-title">${item.name}</div>
+        <div class="app-title">${escapeHTML(item.name)}</div>
       `;
 
       appItem.addEventListener('click', (e) => {
@@ -1836,7 +1833,7 @@ function renderAppGrid() {
             ${getIconMarkup(item)}
           </div>
         </div>
-        <div class="app-title">${item.name}</div>
+        <div class="app-title">${escapeHTML(item.name)}</div>
       `;
 
       appItem.addEventListener('click', () => {
@@ -1852,11 +1849,16 @@ function renderAppGrid() {
             } else if (item.id === 'receipt-vault') {
               openReceiptVaultPage();
             } else if (item.link) {
+              const safeHref = sanitizeUrl(item.link);
+              if (!safeHref) {
+                showToast('Blocked invalid application URL.', false);
+                return;
+              }
               showToast(`Opening ${item.name}...`);
-              if (item.link.startsWith('/')) {
-                setTimeout(() => { window.location.href = item.link; }, 300);
+              if (safeHref.startsWith('/')) {
+                setTimeout(() => { window.location.href = safeHref; }, 300);
               } else {
-                setTimeout(() => window.open(item.link, '_blank'), 800);
+                setTimeout(() => window.open(safeHref, '_blank', 'noopener,noreferrer'), 800);
               }
             }
           }
@@ -1952,7 +1954,7 @@ function openFolderDrawer(folderId) {
           ${getIconMarkup(app)}
         </div>
       </div>
-      <div class="app-title">${app.name}</div>
+      <div class="app-title">${escapeHTML(app.name)}</div>
     `;
 
     if (!hasAccess) {
@@ -1974,11 +1976,16 @@ function openFolderDrawer(folderId) {
         } else if (app.id === 'receipt-vault') {
           openReceiptVaultPage();
         } else if (app.link) {
+          const safeHref = sanitizeUrl(app.link);
+          if (!safeHref) {
+            showToast('Blocked invalid application URL.', false);
+            return;
+          }
           showToast(`Opening ${app.name}...`);
-          if (app.link.startsWith('/')) {
-            setTimeout(() => { window.location.href = app.link; }, 300);
+          if (safeHref.startsWith('/')) {
+            setTimeout(() => { window.location.href = safeHref; }, 300);
           } else {
-            setTimeout(() => window.open(app.link, '_blank'), 800);
+            setTimeout(() => window.open(safeHref, '_blank', 'noopener,noreferrer'), 800);
           }
         }
       });
@@ -2483,6 +2490,44 @@ function closeAdminPortal() {
 
 // --- Health Benefits & Benefits Documents Controllers & Catalogs ---
 
+// Authenticated PDF resolver via /3d-warehouse/api/docs (works on Firebase Spark free plan without Storage)
+async function openProtectedStoragePdf(storagePath, fileName = 'document.pdf', forceDownload = false) {
+  if (!auth.currentUser) {
+    showToast('Please sign in to access internal documents.', false);
+    return;
+  }
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const safeSegments = storagePath.split('/').map(encodeURIComponent).join('/');
+    const url = `/3d-warehouse/api/docs/${safeSegments}${forceDownload ? '?download=1' : ''}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    if (forceDownload) {
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } else {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    }
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  } catch (err) {
+    console.error('Protected PDF fetch error:', err);
+    showToast('Unable to load protected document. Ensure your account is verified and signed in.', false);
+  }
+}
+
 const BENEFITS_DOCUMENTS = [
   {
     id: 'doc-allied-proposal',
@@ -2491,7 +2536,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Health Plan',
     tag: 'Primary Insurance Proposal',
     description: 'Complete medical plan proposal, underwriting details, benefit schedule, and deductible rules from Allied Health.',
-    file: 'assets/benefits/Allied_HSA_Freedom_Traditional_4000_Proposal.pdf',
+    storagePath: 'benefits/Allied_HSA_Freedom_Traditional_4000_Proposal.pdf',
     fileName: 'Allied_HSA_Freedom_Traditional_4000_Proposal.pdf'
   },
   {
@@ -2501,7 +2546,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Section 125 Plan',
     tag: 'Plan Guide',
     description: 'Comprehensive employee explanation of the 4HGS Section 125 Pre-Tax Cafeteria Plan rules, rights, and eligibility.',
-    file: 'assets/benefits/UnifiedSPD.pdf',
+    storagePath: 'benefits/UnifiedSPD.pdf',
     fileName: 'UnifiedSPD.pdf'
   },
   {
@@ -2511,7 +2556,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Section 125 Plan',
     tag: 'Official Plan Document',
     description: 'Formal written legal plan document establishing the provisions and tax compliance for our Flexible Benefits Plan.',
-    file: 'assets/benefits/UnifiedDOC.pdf',
+    storagePath: 'benefits/UnifiedDOC.pdf',
     fileName: 'UnifiedDOC.pdf'
   },
   {
@@ -2521,7 +2566,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Forms & Waivers',
     tag: 'Enrollment Form',
     description: 'Official form for employees to enroll and elect pre-tax benefit deductions for healthcare coverage.',
-    file: 'assets/benefits/UnifiedEnrollment.pdf',
+    storagePath: 'benefits/UnifiedEnrollment.pdf',
     fileName: 'UnifiedEnrollment.pdf'
   },
   {
@@ -2531,7 +2576,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Forms & Waivers',
     tag: 'Salary Reduction Waiver',
     description: 'Agreement to reduce salary on a pre-tax basis for benefit premiums or waive participation in the plan.',
-    file: 'assets/benefits/FlexElectionWaiver.pdf',
+    storagePath: 'benefits/FlexElectionWaiver.pdf',
     fileName: 'FlexElectionWaiver.pdf'
   },
   {
@@ -2541,7 +2586,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Forms & Waivers',
     tag: 'Status Change Form',
     description: 'Required form to update or change pre-tax elections mid-year due to qualifying life events (marriage, birth, loss of coverage).',
-    file: 'assets/benefits/FlexChangeOfStatus.pdf',
+    storagePath: 'benefits/FlexChangeOfStatus.pdf',
     fileName: 'FlexChangeOfStatus.pdf'
   },
   {
@@ -2551,7 +2596,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Forms & Waivers',
     tag: 'Revocation Form',
     description: 'Form to revoke existing pre-tax salary reduction elections when permitted by Section 125 IRS regulations.',
-    file: 'assets/benefits/FlexRevocation.pdf',
+    storagePath: 'benefits/FlexRevocation.pdf',
     fileName: 'FlexRevocation.pdf'
   },
   {
@@ -2561,7 +2606,7 @@ const BENEFITS_DOCUMENTS = [
     categoryLabel: 'Section 125 Plan',
     tag: 'Corporate Authorization',
     description: 'Corporate resolution formally adopting the 4HG Source LLC Section 125 Flexible Benefits Plan.',
-    file: 'assets/benefits/UnifiedCorporateResolution.pdf',
+    storagePath: 'benefits/UnifiedCorporateResolution.pdf',
     fileName: 'UnifiedCorporateResolution.pdf'
   }
 ];
@@ -2710,10 +2755,10 @@ function renderBenefitsPage() {
           4HG Source provides comprehensive, high-quality medical coverage coupled with a tax-advantaged Health Savings Account (HSA) and Section 125 Pre-Tax Cafeteria Plan. Below is a complete visual breakdown of your coverage, cost-sharing, and savings opportunities.
         </p>
         <div class="benefits-hero-actions">
-          <a href="assets/benefits/Allied_HSA_Freedom_Traditional_4000_Proposal.pdf" target="_blank" rel="noopener noreferrer" class="btn-hero-primary">
+          <button type="button" class="btn-hero-primary btn-protected-pdf" data-storage-path="benefits/Allied_HSA_Freedom_Traditional_4000_Proposal.pdf" data-file-name="Allied_HSA_Freedom_Traditional_4000_Proposal.pdf">
             <svg style="width: 16px; height: 16px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
             Download Official Allied Benefits Proposal (PDF)
-          </a>
+          </button>
           <button type="button" class="btn-hero-secondary" id="btn-hero-view-docs">
             <svg style="width: 16px; height: 16px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"></path></svg>
             All Plan & Section 125 Documents
@@ -2991,10 +3036,10 @@ function renderBenefitsPage() {
         &larr; Back to Dashboard
       </button>
       <div style="display: flex; gap: 0.75rem;">
-        <a href="assets/benefits/Allied_HSA_Freedom_Traditional_4000_Proposal.pdf" target="_blank" rel="noopener noreferrer" class="btn-ios">
+        <button type="button" class="btn-ios btn-protected-pdf" data-storage-path="benefits/Allied_HSA_Freedom_Traditional_4000_Proposal.pdf" data-file-name="Allied_HSA_Freedom_Traditional_4000_Proposal.pdf">
           <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
           Allied Proposal PDF
-        </a>
+        </button>
         <button class="btn-ios btn-ios-accent" id="btn-bottom-to-docs" type="button">
           Open Benefits Documents &rarr;
         </button>
@@ -3009,6 +3054,11 @@ function renderBenefitsPage() {
   document.getElementById('btn-hero-view-docs').addEventListener('click', () => openBenefitsDocsPage('all'));
   document.getElementById('btn-sec125-view-docs').addEventListener('click', () => openBenefitsDocsPage('sec125'));
   document.getElementById('btn-bottom-to-docs').addEventListener('click', () => openBenefitsDocsPage('all'));
+  container.querySelectorAll('.btn-protected-pdf').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openProtectedStoragePdf(btn.dataset.storagePath, btn.dataset.fileName, false);
+    });
+  });
 }
 
 function renderBenefitsDocsPage() {
@@ -3099,14 +3149,14 @@ function renderBenefitsDocsPage() {
           </div>
 
           <div class="doc-card-actions">
-            <a href="${doc.file}" target="_blank" rel="noopener noreferrer" class="btn-doc-action btn-doc-open">
+            <button type="button" class="btn-doc-action btn-doc-open" data-storage-path="${escapeHTML(doc.storagePath)}" data-file-name="${escapeHTML(doc.fileName)}">
               <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"></path></svg>
               Open PDF ↗
-            </a>
-            <a href="${doc.file}" download="${doc.fileName}" class="btn-doc-action btn-doc-download">
+            </button>
+            <button type="button" class="btn-doc-action btn-doc-download" data-storage-path="${escapeHTML(doc.storagePath)}" data-file-name="${escapeHTML(doc.fileName)}">
               <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"></path></svg>
               Download ↓
-            </a>
+            </button>
           </div>
         </div>
       `).join('') : `
@@ -3142,6 +3192,14 @@ function renderBenefitsDocsPage() {
       currentDocsFilter = btn.dataset.filter;
       renderBenefitsDocsPage();
     });
+  });
+
+  // Protected PDF open & download handlers
+  container.querySelectorAll('.btn-doc-open').forEach(btn => {
+    btn.addEventListener('click', () => openProtectedStoragePdf(btn.dataset.storagePath, btn.dataset.fileName, false));
+  });
+  container.querySelectorAll('.btn-doc-download').forEach(btn => {
+    btn.addEventListener('click', () => openProtectedStoragePdf(btn.dataset.storagePath, btn.dataset.fileName, true));
   });
 }
 
@@ -3322,10 +3380,10 @@ function renderForkliftSafetyPage() {
           <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"></path></svg>
           Operator Training &rarr;
         </button>
-        <a href="assets/forklift/Toyota_Forklift_Operators_Manual.pdf" target="_blank" rel="noopener noreferrer" class="btn-ios">
+        <button type="button" class="btn-ios btn-protected-forklift-pdf">
           <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
           Manual (PDF) ↗
-        </a>
+        </button>
       </div>
     </div>
 
@@ -3743,9 +3801,9 @@ function renderForkliftSafetyPage() {
           <p style="margin: 0.2rem 0 0 0; font-size: 0.82rem; color: var(--text-secondary);">The complete 200+ page factory manual covers maintenance schedules, fuse boxes, SAS diagnostic codes, and hydraulic specs.</p>
         </div>
       </div>
-      <a href="assets/forklift/Toyota_Forklift_Operators_Manual.pdf" target="_blank" rel="noopener noreferrer" class="btn-ios btn-ios-accent" style="white-space: nowrap;">
+      <button type="button" class="btn-ios btn-ios-accent btn-protected-forklift-pdf" style="white-space: nowrap;">
         Download Operators Manual (PDF) &rarr;
-      </a>
+      </button>
     </div>
   `;
 
@@ -3793,6 +3851,12 @@ function renderForkliftSafetyPage() {
       if (target) target.scrollIntoView({ behavior: 'smooth' });
     });
   }
+
+  container.querySelectorAll('.btn-protected-forklift-pdf').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openProtectedStoragePdf('forklift/Toyota_Forklift_Operators_Manual.pdf', 'Toyota_Forklift_Operators_Manual.pdf', false);
+    });
+  });
 }
 
 // --- Forklift Training Program Page Controllers ---
@@ -3862,10 +3926,10 @@ function renderForkliftTrainingPage() {
         </button>
       </div>
       <div class="view-nav-actions-right">
-        <a href="assets/forklift/Toyota_Forklift_Operators_Manual.pdf" target="_blank" rel="noopener noreferrer" class="btn-ios btn-ios-accent">
+        <button type="button" class="btn-ios btn-ios-accent btn-protected-forklift-pdf">
           <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
           Toyota Manual (PDF) ↗
-        </a>
+        </button>
       </div>
     </div>
 
@@ -4323,6 +4387,12 @@ function renderForkliftTrainingPage() {
   if (btnBottomReturnDash) {
     btnBottomReturnDash.addEventListener('click', () => closeForkliftTrainingPage());
   }
+
+  container.querySelectorAll('.btn-protected-forklift-pdf').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openProtectedStoragePdf('forklift/Toyota_Forklift_Operators_Manual.pdf', 'Toyota_Forklift_Operators_Manual.pdf', false);
+    });
+  });
 }
 
 // --- Daily Forklift Safety Checklist & History Controller ---
@@ -4627,7 +4697,7 @@ function renderForkliftChecklistPage() {
         </div>
 
         <div class="supervisor-signature-display">
-          ${supSig ? `<img src="${supSig}" alt="Supervisor Signature" class="supervisor-sig-img">` : `
+          ${sanitizeMediaUrl(supSig) ? `<img src="${escapeHTML(sanitizeMediaUrl(supSig))}" alt="Supervisor Signature" class="supervisor-sig-img">` : `
             <div style="font-family: 'Brush Script MT', cursive, sans-serif; font-size: 1.8rem; color: #8DDC04; opacity: 0.85;">
               ${escapeHTML(supName)}
             </div>
@@ -5289,8 +5359,8 @@ function openChecklistSubmissionDetail(submission) {
           </div>
 
           <div>
-            ${submission.supervisorSignature ? `
-              <img src="${submission.supervisorSignature}" alt="Supervisor Signature" style="max-height: 55px; max-width: 180px; object-fit: contain;">
+            ${sanitizeMediaUrl(submission.supervisorSignature) ? `
+              <img src="${escapeHTML(sanitizeMediaUrl(submission.supervisorSignature))}" alt="Supervisor Signature" style="max-height: 55px; max-width: 180px; object-fit: contain;">
             ` : `
               <div style="font-family: 'Brush Script MT', cursive, sans-serif; font-size: 1.8rem; color: #8DDC04;">
                 ${escapeHTML(submission.supervisorName || 'Cole Ankney')}
@@ -6260,9 +6330,9 @@ function renderUsersList() {
     div.className = 'user-list-item';
     div.innerHTML = `
       <div class="user-item-info">
-        <span class="user-item-name">${user.name}</span>
-        <span class="user-item-role">${user.role}</span>
-        <span style="font-size:0.75rem; color:var(--text-secondary);">${user.email || 'No email registered'}${(!user.id.startsWith('user-') && !user.id.startsWith('email_')) ? ` | UID: ${user.id}` : ' | Unlinked Profile'}</span>
+        <span class="user-item-name">${escapeHTML(user.name)}</span>
+        <span class="user-item-role">${escapeHTML(user.role)}</span>
+        <span style="font-size:0.75rem; color:var(--text-secondary);">${escapeHTML(user.email || 'No email registered')}${(!user.id.startsWith('user-') && !user.id.startsWith('email_')) ? ` | UID: ${escapeHTML(user.id)}` : ' | Unlinked Profile'}</span>
       </div>
       <div style="display:flex; gap:0.5rem; align-items:center;">
         <button class="btn-icon-edit" data-id="${user.id}" style="background:rgba(255,255,255,0.05); color:var(--text-primary); border:1px solid var(--glass-border); padding:0.25rem 0.5rem; border-radius:4px; font-size:0.7rem; cursor:pointer;">Edit</button>
@@ -6728,7 +6798,7 @@ function renderSectionsPanelList() {
     item.innerHTML = `
       <div class="user-item-info">
         <span class="user-item-name" style="font-weight: 700;">
-          ${section.name}
+          ${escapeHTML(section.name)}
           ${isDefault ? '<span style="font-size: 0.7rem; font-weight: 600; padding: 0.15rem 0.4rem; border-radius: 4px; background: rgba(141,220,4,0.15); color: var(--accent-green); margin-left: 0.5rem; text-transform: uppercase;">Default</span>' : ''}
         </span>
         <span style="font-size: 0.75rem; color: var(--text-secondary);">
@@ -6869,8 +6939,8 @@ function renderBroadcastList() {
     item.className = 'user-list-item';
     item.innerHTML = `
       <div class="user-item-info">
-        <span class="user-item-name">${broadcast.title} <span style="font-size:0.7rem; color:var(--accent-green); margin-left:5px;">(${broadcast.time})</span></span>
-        <span class="user-item-role" style="text-transform:none; font-weight:normal; color:var(--text-secondary); margin-top:2px;">${broadcast.body}</span>
+        <span class="user-item-name">${escapeHTML(broadcast.title)} <span style="font-size:0.7rem; color:var(--accent-green); margin-left:5px;">(${escapeHTML(broadcast.time)})</span></span>
+        <span class="user-item-role" style="text-transform:none; font-weight:normal; color:var(--text-secondary); margin-top:2px;">${escapeHTML(broadcast.body)}</span>
       </div>
       <div>
         <button class="btn-icon-edit" style="color:#007aff; background:transparent; border:none; margin-right:10px; cursor:pointer; font-weight:bold;" data-id="${broadcast.id}">Edit</button>
@@ -7127,9 +7197,13 @@ function initFirebaseAuth() {
         forkliftChecklistsUnsubscribe = null;
       }
       state.activeUserId = null;
+      state.apps = [];
+      state.users = [];
+      state.permissions = {};
+      state.broadcasts = [];
+      state.polls = [];
       state.suggestions = [];
-      localStorage.removeItem('HGS_ACTIVE_USER_ID');
-      saveDatabase();
+      clearAllCorporateLocalStorage();
       
       setSyncState(false);
       renderAuthHeader(null);
@@ -7299,10 +7373,10 @@ function renderPolls() {
 
     // Meta details
     const dateStr = new Date(poll.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' });
-    const creatorMeta = `<div class="poll-creator-meta"><span>By ${poll.creatorName || 'Employee'}</span><span>${dateStr}</span></div>`;
+    const creatorMeta = `<div class="poll-creator-meta"><span>By ${escapeHTML(poll.creatorName || 'Employee')}</span><span>${escapeHTML(dateStr)}</span></div>`;
 
     // Question
-    const questionEl = `<div class="poll-question">${poll.question}</div>`;
+    const questionEl = `<div class="poll-question">${escapeHTML(poll.question)}</div>`;
 
     // Check if current user already voted
     const votesList = poll.votes || [];
@@ -7332,13 +7406,13 @@ function renderPolls() {
         const votedForThis = userVote && userVote.optionIndex === idx;
 
         // Find voters for this option
-        const votersForThis = votesList.filter(v => v.optionIndex === idx).map(v => v.name);
+        const votersForThis = votesList.filter(v => v.optionIndex === idx).map(v => escapeHTML(v.name));
         const votersText = votersForThis.length > 0 ? `Voters: ${votersForThis.join(', ')}` : 'No votes yet';
 
         optionsHtml += `
           <div class="poll-result-bar-wrapper">
             <div class="poll-result-bar-label">
-              <span>${option}${votedForThis ? ' <span class="poll-result-user-voted">My Vote</span>' : ''}</span>
+              <span>${escapeHTML(option)}${votedForThis ? ' <span class="poll-result-user-voted">My Vote</span>' : ''}</span>
               <span class="poll-result-count">${count} (${percent}%)</span>
             </div>
             <div class="poll-result-bar-track">
@@ -7354,8 +7428,8 @@ function renderPolls() {
       let optionsHtml = '';
       poll.options.forEach((option, idx) => {
         optionsHtml += `
-          <button type="button" class="btn-poll-vote-option" data-poll-id="${poll.id}" data-option-idx="${idx}">
-            <span>${option}</span>
+          <button type="button" class="btn-poll-vote-option" data-poll-id="${escapeHTML(poll.id)}" data-option-idx="${idx}">
+            <span>${escapeHTML(option)}</span>
             <svg style="width:14px;height:14px;opacity:0.6;" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
           </button>
         `;
@@ -7681,8 +7755,8 @@ function renderSuggestionsPanelList() {
     item.innerHTML = `
       <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
         <div class="user-item-info">
-          <span class="user-item-name">${suggestion.userName || 'Anonymous'}</span>
-          <span style="font-size: 0.75rem; color: var(--text-secondary);">${suggestion.userEmail || ''}</span>
+          <span class="user-item-name">${escapeHTML(suggestion.userName || 'Anonymous')}</span>
+          <span style="font-size: 0.75rem; color: var(--text-secondary);">${escapeHTML(suggestion.userEmail || '')}</span>
         </div>
         <div style="display: flex; align-items: center; gap: 0.5rem;">
           <span style="font-size: 0.7rem; color: var(--text-muted);">${dateStr}</span>
@@ -7879,10 +7953,12 @@ function renderReceiptVaultPage() {
 
   const activeUser = getActiveUser();
   const isAdminUser = activeUser && (activeUser.role === 'Admin' || activeUser.role === 'Boss' || activeUser.role === 'Executive');
-  const receiptCount = receiptVaultState.receipts.length;
+  const activeCount = receiptVaultState.receipts.filter(r => !r.deletedAt).length;
+  const trashCount = receiptVaultState.receipts.filter(r => Boolean(r.deletedAt)).length;
   const isMobile = isMobileOrTabletDevice();
 
   const isCapturedView = receiptVaultState.activeView === 'captured-receipts';
+  const isTrashView = receiptVaultState.activeView === 'trash';
   const entryTabLabel = isMobile ? 'Capture' : 'Upload Receipt';
   const entryTabIcon = isMobile 
     ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>`
@@ -7902,13 +7978,17 @@ function renderReceiptVaultPage() {
 
       <!-- Segmented Control Switcher -->
       <div class="receipt-segmented-control">
-        <button type="button" class="receipt-segment-btn ${!isCapturedView ? 'active' : ''}" id="btn-tab-capture">
+        <button type="button" class="receipt-segment-btn ${!isCapturedView && !isTrashView ? 'active' : ''}" id="btn-tab-capture">
           ${entryTabIcon}
           ${entryTabLabel}
         </button>
         <button type="button" class="receipt-segment-btn ${isCapturedView ? 'active' : ''}" id="btn-tab-captured-receipts">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-          Captured Receipts (${receiptCount})
+          Captured Receipts (${activeCount})
+        </button>
+        <button type="button" class="receipt-segment-btn ${isTrashView ? 'active' : ''}" id="btn-tab-trash-receipts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          Trash (${trashCount})
         </button>
       </div>
 
@@ -7958,6 +8038,12 @@ function renderReceiptVaultPage() {
     renderReceiptVaultPage();
   });
 
+  document.getElementById('btn-tab-trash-receipts')?.addEventListener('click', () => {
+    stopReceiptCamera();
+    receiptVaultState.activeView = 'trash';
+    renderReceiptVaultPage();
+  });
+
   document.getElementById('btn-close-zoom-modal').addEventListener('click', closeReceiptZoomModal);
   document.getElementById('receipt-zoom-modal').addEventListener('click', (e) => {
     if (e.target.id === 'receipt-zoom-modal') closeReceiptZoomModal();
@@ -7974,6 +8060,8 @@ function renderReceiptVaultPage() {
     renderReceiptUploadView();
   } else if (receiptVaultState.activeView === 'preview') {
     renderReceiptPreviewView();
+  } else if (receiptVaultState.activeView === 'trash') {
+    renderTrashedReceiptsView();
   } else {
     renderCapturedReceiptsView();
   }
@@ -8697,7 +8785,7 @@ function renderCapturedReceiptsView() {
   let receiptsList = [];
 
   for (const r of receiptVaultState.receipts) {
-    if (!r || !r.id || seenIds.has(r.id)) continue;
+    if (!r || !r.id || r.deletedAt || seenIds.has(r.id)) continue;
     const sig = `${r.userId || ''}_${r.receiptDate || ''}_${r.fileSize || 0}_${(r.notes || '').trim()}`;
     if (r.fileSize && seenSignatures.has(sig)) continue;
     seenIds.add(r.id);
@@ -8836,7 +8924,7 @@ function renderCapturedReceiptsView() {
                           <span class="receipt-card-pdf-tag">PDF</span>
                         </div>
                       ` : `
-                        <img src="${escapeHTML(receipt.downloadUrl)}" alt="Receipt thumbnail" class="receipt-card-thumb-img" loading="lazy">
+                        <img src="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" alt="Receipt thumbnail" class="receipt-card-thumb-img" loading="lazy">
                       `}
                     </div>
                     <div class="receipt-card-meta">
@@ -8880,7 +8968,7 @@ function renderCapturedReceiptsView() {
                               <span>PDF</span>
                             </div>
                           ` : `
-                            <img src="${escapeHTML(receipt.downloadUrl)}" class="receipts-table-thumb" alt="thumbnail" loading="lazy">
+                            <img src="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" class="receipts-table-thumb" alt="thumbnail" loading="lazy">
                           `}
                         </td>
                         <td class="receipts-table-date">${escapeHTML(dateDisplay)}</td>
@@ -9023,7 +9111,7 @@ function renderInspectorHTML(receipt, isAdminUser) {
           </div>
           <span class="inspector-zoom-hint">Click to preview PDF</span>
         ` : `
-          <img src="${escapeHTML(receipt.downloadUrl)}" alt="Receipt inspector view" class="inspector-img">
+          <img src="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" alt="Receipt inspector view" class="inspector-img">
           <span class="inspector-zoom-hint">Click to enlarge</span>
         `}
       </div>
@@ -9064,7 +9152,7 @@ function renderInspectorHTML(receipt, isAdminUser) {
 
         <!-- Inspector Actions -->
         <div class="inspector-actions">
-          <a href="${escapeHTML(receipt.downloadUrl)}" target="_blank" download="receipt_${receipt.receiptDate}_${receipt.id}.${fileExt}" class="btn-ios inspector-btn-download">
+          <a href="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" target="_blank" rel="noopener noreferrer" download="receipt_${escapeHTML(receipt.receiptDate)}_${escapeHTML(receipt.id)}.${fileExt}" class="btn-ios inspector-btn-download">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;margin-right:4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
             Download ${isPdf ? 'PDF' : 'JPEG'}
           </a>
@@ -9097,9 +9185,9 @@ function attachInspectorListeners(receipt) {
     await updateReceiptMetadata(receipt.id, { notes: newNotes.trim() });
   });
 
-  // Delete Receipt
+  // Delete Receipt (moves to 30-day Trash Bin)
   document.getElementById('btn-delete-receipt')?.addEventListener('click', () => {
-    if (confirm('Are you sure you want to permanently delete this receipt?')) {
+    if (confirm('Are you sure you want to delete this receipt? It will be moved to Trash and permanently deleted after 30 days.')) {
       deleteReceiptRecord(receipt.id, receipt.storagePath);
     }
   });
@@ -9140,7 +9228,7 @@ function openMobileReceiptDetailModal(receipt, isAdminUser) {
               </div>
               <span class="inspector-zoom-hint">Tap to preview PDF</span>
             ` : `
-              <img src="${escapeHTML(receipt.downloadUrl)}" alt="Receipt photo" class="inspector-img">
+              <img src="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" alt="Receipt photo" class="inspector-img">
               <span class="inspector-zoom-hint">Tap photo to view full size</span>
             `}
           </div>
@@ -9180,7 +9268,7 @@ function openMobileReceiptDetailModal(receipt, isAdminUser) {
             </div>
 
             <div class="inspector-actions">
-              <a href="${escapeHTML(receipt.downloadUrl)}" target="_blank" download="receipt_${receipt.receiptDate}_${receipt.id}.${fileExt}" class="btn-ios inspector-btn-download">
+              <a href="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" target="_blank" rel="noopener noreferrer" download="receipt_${escapeHTML(receipt.receiptDate)}_${escapeHTML(receipt.id)}.${fileExt}" class="btn-ios inspector-btn-download">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;margin-right:4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                 Download ${isPdf ? 'PDF' : 'JPEG'}
               </a>
@@ -9226,7 +9314,7 @@ function openMobileReceiptDetailModal(receipt, isAdminUser) {
   });
 
   document.getElementById('btn-mobile-delete-receipt')?.addEventListener('click', async () => {
-    if (confirm('Are you sure you want to permanently delete this receipt?')) {
+    if (confirm('Are you sure you want to delete this receipt? It will be moved to Trash and permanently deleted after 30 days.')) {
       closeModal();
       await deleteReceiptRecord(receipt.id, receipt.storagePath);
     }
@@ -9257,6 +9345,7 @@ function openReceiptZoomModal(receipt) {
   const isPdf = isPdfReceipt(receipt);
   if (title) title.textContent = `${formatReceiptDate(receipt.receiptDate)} - ${receipt.notes || (isPdf ? 'PDF Document' : 'Receipt Photo')}`;
 
+  const safeMediaUrl = sanitizeMediaUrl(receipt.downloadUrl);
   if (isPdf) {
     if (img) img.style.display = 'none';
     let frame = document.getElementById('receipt-zoom-pdf-frame');
@@ -9268,7 +9357,7 @@ function openReceiptZoomModal(receipt) {
     }
     if (frame) {
       frame.style.display = 'block';
-      frame.src = receipt.downloadUrl;
+      frame.src = safeMediaUrl;
     }
   } else {
     const frame = document.getElementById('receipt-zoom-pdf-frame');
@@ -9278,7 +9367,7 @@ function openReceiptZoomModal(receipt) {
     }
     if (img) {
       img.style.display = 'block';
-      img.src = receipt.downloadUrl;
+      img.src = safeMediaUrl;
     }
   }
   modal.style.display = 'flex';
@@ -9324,25 +9413,119 @@ function subscribeToReceipts() {
     });
 
     receiptVaultState.receipts = items;
+    purgeExpiredTrashReceipts(items);
     try {
-      localStorage.setItem('HGS_RECEIPTS_LOCAL', JSON.stringify(items.slice(0, 15)));
+      localStorage.setItem('HGS_RECEIPTS_LOCAL', JSON.stringify(items.filter(r => !r.deletedAt).slice(0, 15)));
     } catch (e) {}
 
-    // If Captured Receipts is currently open, refresh the view
+    // If Captured Receipts or Trash is currently open, refresh the view
     if (receiptVaultState.activeView === 'captured-receipts') {
       renderCapturedReceiptsView();
+    } else if (receiptVaultState.activeView === 'trash') {
+      renderTrashedReceiptsView();
     }
     
-    // Update count in tab header
+    const activeCount = items.filter(r => !r.deletedAt).length;
+    const trashCount = items.filter(r => Boolean(r.deletedAt)).length;
     const tabCaptured = document.getElementById('btn-tab-captured-receipts');
     if (tabCaptured) {
       tabCaptured.innerHTML = `
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-        Captured Receipts (${items.length})
+        Captured Receipts (${activeCount})
+      `;
+    }
+    const tabTrash = document.getElementById('btn-tab-trash-receipts');
+    if (tabTrash) {
+      tabTrash.innerHTML = `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+        Trash (${trashCount})
       `;
     }
   }, (err) => {
     console.warn('Receipts listener error:', err);
+  });
+}
+
+// Auto-purge trashed receipts older than 30 days
+async function purgeExpiredTrashReceipts(items) {
+  const now = Date.now();
+  const expired = items.filter(r => r.deletedAt && r.purgeAfter && new Date(r.purgeAfter).getTime() <= now);
+  for (const r of expired) {
+    try {
+      await permanentlyDeleteReceiptRecord(r.id, r.storagePath, true);
+    } catch {}
+  }
+}
+
+// Render 30-Day Trash Bin View
+function renderTrashedReceiptsView() {
+  const container = document.getElementById('receipt-vault-view-container');
+  if (!container) return;
+
+  const trashed = receiptVaultState.receipts
+    .filter(r => Boolean(r.deletedAt))
+    .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
+
+  const now = Date.now();
+
+  container.innerHTML = `
+    <div class="receipts-viewer-wrap">
+      <div class="receipts-toolbar" style="justify-content: space-between;">
+        <div>
+          <strong style="font-size: 0.95rem;">Trash Bin (30-Day Retention)</strong>
+          <div style="font-size: 0.78rem; color: var(--text-secondary);">Deleted receipts remain recoverable for 30 days before automatic permanent removal.</div>
+        </div>
+      </div>
+      <div class="receipts-content-pane" style="width: 100%; padding: 1rem;">
+        ${trashed.length === 0 ? `
+          <div class="receipts-empty-state">
+            <h4>Trash is Empty</h4>
+            <p>No deleted receipts are currently in the 30-day Trash Bin.</p>
+          </div>
+        ` : `
+          <div class="receipts-grid">
+            ${trashed.map(r => {
+              const purgeMs = r.purgeAfter ? new Date(r.purgeAfter).getTime() : (new Date(r.deletedAt).getTime() + 30 * 24 * 60 * 60 * 1000);
+              const daysLeft = Math.max(0, Math.ceil((purgeMs - now) / (24 * 60 * 60 * 1000)));
+              const dateDisplay = formatReceiptDate(r.receiptDate);
+              return `
+                <div class="receipt-card-item" data-id="${escapeHTML(r.id)}" style="cursor: default;">
+                  <div class="receipt-card-thumb-wrap ${isPdfReceipt(r) ? 'receipt-card-thumb-pdf' : ''}">
+                    ${isPdfReceipt(r) ? `
+                      <div class="receipt-pdf-thumb-content">
+                        <span class="receipt-card-pdf-tag">PDF</span>
+                      </div>
+                    ` : `
+                      <img src="${escapeHTML(sanitizeMediaUrl(r.downloadUrl))}" alt="Trashed receipt" class="receipt-card-thumb-img" loading="lazy">
+                    `}
+                  </div>
+                  <div class="receipt-card-meta">
+                    <span class="receipt-card-date">${escapeHTML(dateDisplay)}</span>
+                    <span class="receipt-card-notes">${escapeHTML(r.notes || 'No notes')}</span>
+                    <span style="font-size: 0.7rem; color: #f59e0b; margin-top: 2px;">${daysLeft}d remaining</span>
+                  </div>
+                  <div style="display: flex; gap: 0.4rem; margin-top: 0.5rem;">
+                    <button type="button" class="btn-ios-small btn-restore-receipt" data-id="${escapeHTML(r.id)}" style="flex: 1;">Restore</button>
+                    <button type="button" class="btn-ios-small btn-ios-danger btn-perm-delete-receipt" data-id="${escapeHTML(r.id)}" data-path="${escapeHTML(r.storagePath || '')}" style="flex: 1;">Delete Now</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll('.btn-restore-receipt').forEach(btn => {
+    btn.addEventListener('click', () => restoreReceiptRecord(btn.dataset.id));
+  });
+  container.querySelectorAll('.btn-perm-delete-receipt').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (confirm('Permanently delete this receipt? This cannot be undone.')) {
+        permanentlyDeleteReceiptRecord(btn.dataset.id, btn.dataset.path, false);
+      }
+    });
   });
 }
 
@@ -9365,13 +9548,52 @@ async function updateReceiptMetadata(receiptId, updateFields) {
   }
 }
 
-// Delete receipt document and storage file
-async function deleteReceiptRecord(receiptId, storagePath) {
+// Soft-delete receipt to 30-day Trash Bin
+async function deleteReceiptRecord(receiptId, _storagePath) {
   try {
-    // 1. Delete from Firestore
+    const now = Date.now();
+    const trashFields = {
+      deletedAt: new Date(now).toISOString(),
+      deletedBy: auth.currentUser?.email || 'user',
+      purgeAfter: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    await updateDoc(doc(db, "receipts", receiptId), trashFields);
+
+    const idx = receiptVaultState.receipts.findIndex(r => r.id === receiptId);
+    if (idx !== -1) Object.assign(receiptVaultState.receipts[idx], trashFields);
+    receiptVaultState.selectedForBatch.delete(receiptId);
+    if (receiptVaultState.selectedReceiptId === receiptId) {
+      receiptVaultState.selectedReceiptId = receiptVaultState.receipts.find(r => !r.deletedAt)?.id || null;
+    }
+
+    showToast('Receipt moved to Trash (30-day retention).');
+    renderReceiptVaultPage();
+  } catch (err) {
+    console.error('Failed to move receipt to Trash:', err);
+    showToast('Failed to move receipt to Trash.', false);
+  }
+}
+
+async function restoreReceiptRecord(receiptId) {
+  try {
+    const clearFields = { deletedAt: null, deletedBy: null, purgeAfter: null };
+    await updateDoc(doc(db, "receipts", receiptId), clearFields);
+
+    const idx = receiptVaultState.receipts.findIndex(r => r.id === receiptId);
+    if (idx !== -1) Object.assign(receiptVaultState.receipts[idx], clearFields);
+
+    showToast('✓ Receipt restored.');
+    renderReceiptVaultPage();
+  } catch (err) {
+    console.error('Failed to restore receipt:', err);
+    showToast('Failed to restore receipt.', false);
+  }
+}
+
+async function permanentlyDeleteReceiptRecord(receiptId, storagePath, silent = false) {
+  try {
     await deleteDoc(doc(db, "receipts", receiptId));
 
-    // 2. Delete image blob from Firebase Storage if path was uploaded to storage
     if (storagePath && storagePath.startsWith('receipts/')) {
       try {
         const fileRef = storageRef(storage, storagePath);
@@ -9381,18 +9603,21 @@ async function deleteReceiptRecord(receiptId, storagePath) {
       }
     }
 
-    // 3. Remove locally
     receiptVaultState.receipts = receiptVaultState.receipts.filter(r => r.id !== receiptId);
     receiptVaultState.selectedForBatch.delete(receiptId);
     if (receiptVaultState.selectedReceiptId === receiptId) {
-      receiptVaultState.selectedReceiptId = receiptVaultState.receipts[0]?.id || null;
+      receiptVaultState.selectedReceiptId = receiptVaultState.receipts.find(r => !r.deletedAt)?.id || null;
     }
 
-    showToast('Receipt deleted successfully.');
-    renderCapturedReceiptsView();
+    if (!silent) {
+      showToast('Receipt permanently deleted.');
+      renderReceiptVaultPage();
+    }
   } catch (err) {
-    console.error('Failed to delete receipt:', err);
-    showToast('Failed to delete receipt.', false);
+    if (!silent) {
+      console.error('Failed to permanently delete receipt:', err);
+      showToast('Failed to permanently delete receipt.', false);
+    }
   }
 }
 

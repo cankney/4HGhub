@@ -142,10 +142,16 @@ export function sanitizeTwinStateForPersistence(rawState: Record<string, any>): 
     clean.cutoutBoxes = rawState.cutoutBoxes;
   }
 
-  // 5. User settings & display configurations
+  // 5. User settings & display configurations (strip all credentials/API keys before persistence)
   if (rawState.cardinalFacing) clean.cardinalFacing = rawState.cardinalFacing;
-  if (rawState.odooConfig) clean.odooConfig = rawState.odooConfig;
-  if (rawState.unifiConfig) clean.unifiConfig = rawState.unifiConfig;
+  if (rawState.odooConfig && typeof rawState.odooConfig === 'object') {
+    const { apiKey: _odooKey, password: _odooPass, ...safeOdoo } = rawState.odooConfig;
+    clean.odooConfig = safeOdoo;
+  }
+  if (rawState.unifiConfig && typeof rawState.unifiConfig === 'object') {
+    const { apiKey: _unifiKey, password: _unifiPass, username: _unifiUser, ...safeUnifi } = rawState.unifiConfig;
+    clean.unifiConfig = safeUnifi;
+  }
   if (rawState.fsdConfig) clean.fsdConfig = rawState.fsdConfig;
   if (rawState.showSpatialVision3D !== undefined) clean.showSpatialVision3D = rawState.showSpatialVision3D;
   if (rawState.showCameraFeeds3D !== undefined) clean.showCameraFeeds3D = rawState.showCameraFeeds3D;

@@ -24,14 +24,13 @@ const app = getApps().length > 0 ? getApp() : initializeApp(FIREBASE_CONFIG);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
-export const AUTH_COOKIE_NAME = 'hgs_id_token';
-
 let currentTokenMem: string | null = null;
 let fetchInterceptorInstalled = false;
 
 /**
  * Installs a window.fetch wrapper so all requests to internal /api/ routes
- * automatically carry the Authorization: Bearer <idToken> header in addition to the cookie.
+ * carry the in-memory Authorization: Bearer <idToken> header in addition to
+ * the HttpOnly session cookie.
  */
 export function installAuthFetchInterceptor() {
   if (typeof window === 'undefined' || fetchInterceptorInstalled) return;
@@ -50,24 +49,12 @@ export function installAuthFetchInterceptor() {
       urlStr.includes('/api/') &&
       (urlStr.startsWith('/') || urlStr.includes(window.location.origin));
 
-    if (isInternalApi) {
-      const token =
-        currentTokenMem ||
-        (() => {
-          try {
-            return localStorage.getItem('HGS_ID_TOKEN');
-          } catch {
-            return null;
-          }
-        })();
-
-      if (token) {
-        const headers = new Headers(init?.headers || {});
-        if (!headers.has('Authorization')) {
-          headers.set('Authorization', `Bearer ${token}`);
-        }
-        return originalFetch(input, { ...init, headers });
+    if (isInternalApi && currentTokenMem) {
+      const headers = new Headers(init?.headers || {});
+      if (!headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${currentTokenMem}`);
       }
+      return originalFetch(input, { ...init, headers });
     }
 
     return originalFetch(input, init);
@@ -75,32 +62,40 @@ export function installAuthFetchInterceptor() {
 }
 
 /**
- * Sets or clears the session token cookie so all Next.js API routes and
- * image snapshot requests (<img src="/3d-warehouse/api/unifi/snapshot">)
- * are authenticated server-side.
+ * Syncs the verified ID token to an HttpOnly session cookie on the server
+ * (never stored in localStorage or JS-accessible cookies).
  */
-export function setAuthCookie(token: string | null) {
+export async function setAuthCookie(token: string | null) {
   currentTokenMem = token;
-  if (typeof document === 'undefined') return;
+  if (typeof window === 'undefined') return;
   installAuthFetchInterceptor();
+
+  // Clean up any legacy client-side tokens
+  try {
+    localStorage.removeItem('HGS_ID_TOKEN');
+    document.cookie = 'hgs_id_token=; Path=/; Max-Age=0; SameSite=Lax';
+  } catch {}
+
   if (token) {
-    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=3600; SameSite=Lax${secure}`;
     try {
-      localStorage.setItem('HGS_ID_TOKEN', token);
+      await fetch('/3d-warehouse/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: token }),
+      });
     } catch {}
   } else {
-    document.cookie = `${AUTH_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`;
     try {
-      localStorage.removeItem('HGS_ID_TOKEN');
       localStorage.removeItem('HGS_ACTIVE_USER_ID');
+      await fetch('/3d-warehouse/api/auth/session', { method: 'DELETE' });
     } catch {}
   }
 }
 
 /**
  * Checks whether the authenticated 4HG Hub user has permission to access
- * the 3D Warehouse app ('warehouse-3d') or holds an Admin/Executive role.
+ * the 3D Warehouse app ('warehouse-3d') or holds an Admin/El Presidente role.
+ * Fails closed if no explicit permission is found.
  */
 export async function checkWarehousePermission(user: User): Promise<{
   allowed: boolean;
@@ -108,14 +103,16 @@ export async function checkWarehousePermission(user: User): Promise<{
   userName: string;
 }> {
   const email = (user.email || '').toLowerCase();
-  const isCole = email === 'cole@4hgs.com' || email.includes('cole');
   const fallbackName = user.displayName || email.split('@')[0] || 'User';
 
-  if (isCole) {
+  if (!user.emailVerified) {
+    return { allowed: false, role: 'Unverified', userName: fallbackName };
+  }
+
+  if (email === 'cole@4hgs.com') {
     return { allowed: true, role: 'Admin', userName: fallbackName };
   }
 
-  // 1. Check Firestore user profile and permissions in parallel
   try {
     const [userSnap, permSnap] = await Promise.all([
       getDoc(doc(db, 'users', user.uid)),
@@ -130,15 +127,7 @@ export async function checkWarehousePermission(user: User): Promise<{
       userName = uData.name || fallbackName;
     }
 
-    const r = role.toLowerCase();
-    const isAdmin =
-      r.includes('admin') ||
-      r.includes('president') ||
-      r.includes('boss') ||
-      r.includes('executive') ||
-      r.includes('chief');
-
-    if (isAdmin) {
+    if (role === 'Admin' || role === 'El Presidente') {
       return { allowed: true, role, userName };
     }
 
@@ -149,22 +138,21 @@ export async function checkWarehousePermission(user: User): Promise<{
       }
       return { allowed: false, role, userName };
     }
-  } catch {
-    // Fallback to cached 4HG Hub localStorage permissions if Firestore check fails
-    try {
-      const cachedPermsRaw = localStorage.getItem('HGS_PERMISSIONS');
-      if (cachedPermsRaw) {
-        const cachedPerms = JSON.parse(cachedPermsRaw);
-        const userPerms: string[] = cachedPerms?.[user.uid] || [];
-        if (userPerms.includes('warehouse-3d')) {
-          return { allowed: true, role: 'Authorized', userName: fallbackName };
-        }
+
+    // Check pre-provisioned email_ permissions if UID doc not yet migrated
+    if (email) {
+      const emailPermSnap = await getDoc(doc(db, 'permissions', `email_${email}`));
+      if (emailPermSnap.exists()) {
+        const appIds: string[] = emailPermSnap.data()?.appIds || [];
+        return { allowed: appIds.includes('warehouse-3d'), role, userName };
       }
-    } catch {}
+    }
+  } catch {
+    return { allowed: false, role: 'Unknown', userName: fallbackName };
   }
 
-  // Default for authenticated 4HG Hub users if no explicit restriction doc exists
-  return { allowed: true, role: 'Member', userName: fallbackName };
+  // Fail closed when no explicit permission record exists
+  return { allowed: false, role: 'Member', userName: fallbackName };
 }
 
 export { signInWithEmailAndPassword, firebaseSignOut, onIdTokenChanged };

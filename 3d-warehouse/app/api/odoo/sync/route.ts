@@ -125,35 +125,30 @@ async function callOdooRpc(
 
 export async function POST(req: NextRequest) {
   try {
-    const payload: OdooSyncPayload = await req.json();
-    const { baseUrl, database, username, apiKey, stockLocationPrefix = 'WH/Stock', testOnly } = payload;
+    let payload: Partial<OdooSyncPayload> = {};
+    try {
+      payload = await req.json();
+    } catch {}
+    const { testOnly } = payload;
 
+    // Strictly read Odoo connection & credentials from server environment variables
     const cleanBaseUrl = cleanOdooUrl(
       process.env.ODOO_BASE_URL ||
         process.env.ODOO_URL ||
-        process.env.NEXT_PUBLIC_ODOO_BASE_URL ||
-        baseUrl ||
         'https://4hg-source.odoo.com'
     );
     const cleanDb = (
       process.env.ODOO_DB ||
       process.env.ODOO_DATABASE ||
-      process.env.NEXT_PUBLIC_ODOO_DB ||
-      database ||
       '4hg-source-live-18731883'
     ).trim();
     const cleanUser = (
       process.env.ODOO_USERNAME ||
       process.env.ODOO_LOGIN ||
-      process.env.NEXT_PUBLIC_ODOO_USERNAME ||
-      process.env.NEXT_PUBLIC_ODOO_LOGIN ||
-      username ||
       'cole@4hgs.com'
     ).trim();
     const cleanApiKey = (
       process.env.ODOO_API_KEY ||
-      process.env.NEXT_PUBLIC_ODOO_API_KEY ||
-      apiKey ||
       ''
     ).trim();
 
@@ -161,7 +156,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: false,
         error: 'Missing required Odoo credentials. Please ensure ODOO_API_KEY is configured in Vercel Environment Variables for project "3d-warehouse".',
-      });
+      }, { status: 503 });
     }
 
     // Step 1: Authenticate with Odoo (try primary username, then email variant if applicable)
@@ -440,7 +435,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      authenticatedAs: username,
+      authenticatedAs: authUser,
       totalQuants: quants.length,
       totalLocations: locations.length,
       locations: Array.from(locationMap.values()),

@@ -116,46 +116,29 @@ function makeUnifiRequest(
 
 export async function POST(req: NextRequest) {
   try {
-    const payload: UnifiSyncPayload = await req.json();
-    const {
-      baseUrl,
-      apiKey,
-      username,
-      password,
-      allowSelfSigned = true,
-      testOnly = false,
-    } = payload;
+    let payload: Partial<UnifiSyncPayload> = {};
+    try {
+      payload = await req.json();
+    } catch {}
+    const { testOnly = false } = payload;
 
+    // Strictly read UniFi URL & API key from server environment variables
     const cleanOrigin = cleanUnifiUrl(
       process.env.UNIFI_BASE_URL ||
         process.env.UNIFI_IP ||
         process.env.UNIFI_HOST ||
-        process.env.NEXT_PUBLIC_UNIFI_BASE_URL ||
-        process.env.NEXT_PUBLIC_UNIFI_IP ||
-        baseUrl ||
         ''
     );
-    const cleanKey = (
-      process.env.UNIFI_API_KEY ||
-      process.env.NEXT_PUBLIC_UNIFI_API_KEY ||
-      apiKey ||
-      ''
-    ).trim();
-    const cleanUser = (username || '').trim();
-    const cleanPass = (password || '').trim();
+    const cleanKey = (process.env.UNIFI_API_KEY || '').trim();
+    const allowSelfSigned = process.env.UNIFI_ALLOW_SELF_SIGNED === 'true';
+    const cleanUser = '';
+    const cleanPass = '';
 
-    if (!cleanOrigin && !cleanKey) {
+    if (!cleanKey) {
       return NextResponse.json({
         success: false,
-        error: 'Please enter a valid UniFi Console URL (e.g. https://192.168.2.9 or https://api.ui.com).',
-      });
-    }
-
-    if (!cleanKey && (!cleanUser || !cleanPass)) {
-      return NextResponse.json({
-        success: false,
-        error: 'Please enter either a UniFi API Key or local administrator credentials.',
-      });
+        error: 'No UniFi API Key configured. Ensure UNIFI_API_KEY is configured in Vercel.',
+      }, { status: 503 });
     }
 
     const hostOnly = cleanOrigin.replace(/^https?:\/\//i, '').split(':')[0];

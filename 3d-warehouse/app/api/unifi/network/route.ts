@@ -497,15 +497,11 @@ export async function GET(req: NextRequest) {
     const id = url.searchParams.get('id') || '';
     const mac = url.searchParams.get('mac') || '';
 
-    const cleanKey = (
-      process.env.UNIFI_API_KEY ||
-      process.env.NEXT_PUBLIC_UNIFI_API_KEY ||
-      ''
-    ).trim();
+    const cleanKey = (process.env.UNIFI_API_KEY || '').trim();
 
     const cleanOrigin = cleanUnifiUrl(
       process.env.UNIFI_BASE_URL ||
-      process.env.NEXT_PUBLIC_UNIFI_BASE_URL ||
+      process.env.UNIFI_IP ||
       ''
     );
 
@@ -513,10 +509,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         success: false,
         error: 'No UniFi API Key configured. Please verify UNIFI_API_KEY in Vercel.',
-      });
+      }, { status: 503 });
     }
 
-    const { summary, devices, clients } = await fetchRealUnifiData(cleanKey, cleanOrigin, true);
+    const allowSelfSigned = process.env.UNIFI_ALLOW_SELF_SIGNED === 'true';
+    const { summary, devices, clients } = await fetchRealUnifiData(cleanKey, cleanOrigin, allowSelfSigned);
 
     // If an overview was requested (no specific id or id is 'overview' or 'summary')
     if (!id || id === 'overview' || id === 'summary') {
@@ -569,27 +566,21 @@ export async function POST(req: NextRequest) {
       payload = await req.json();
     } catch {}
 
-    const cleanKey = (
-      process.env.UNIFI_API_KEY ||
-      process.env.NEXT_PUBLIC_UNIFI_API_KEY ||
-      payload.apiKey ||
-      ''
-    ).trim();
+    const cleanKey = (process.env.UNIFI_API_KEY || '').trim();
 
     const cleanOrigin = cleanUnifiUrl(
       process.env.UNIFI_BASE_URL ||
-      process.env.NEXT_PUBLIC_UNIFI_BASE_URL ||
-      payload.baseUrl ||
+      process.env.UNIFI_IP ||
       ''
     );
 
-    const allowSelfSigned = payload.allowSelfSigned !== false;
+    const allowSelfSigned = process.env.UNIFI_ALLOW_SELF_SIGNED === 'true';
 
     if (!cleanKey) {
       return NextResponse.json({
         success: false,
         error: 'Missing UniFi API Key. Ensure UNIFI_API_KEY is configured in Vercel.',
-      });
+      }, { status: 503 });
     }
 
     const { summary, devices, clients } = await fetchRealUnifiData(cleanKey, cleanOrigin, allowSelfSigned);

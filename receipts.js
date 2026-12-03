@@ -62,6 +62,14 @@ function escapeHTML(str) {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeMediaUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (/^https:\/\/firebasestorage\.googleapis\.com\//i.test(trimmed)) return trimmed;
+  if (/^data:(image\/(jpeg|png|webp|gif)|application\/pdf);base64,[A-Za-z0-9+\/=]+$/i.test(trimmed)) return trimmed;
+  return '';
+}
+
 function getTodayISODate() {
   const d = new Date();
   const year = d.getFullYear();
@@ -193,10 +201,14 @@ function formatReceiptDate(isoStr) {
 onAuthStateChanged(auth, async (user) => {
   state.user = user;
   if (user) {
-    const isCole = user.email === 'cole@4hgs.com';
+    const isCole = Boolean(
+      user.email &&
+      user.emailVerified &&
+      user.email.toLowerCase() === 'cole@4hgs.com'
+    );
     let permitted = isCole;
 
-    if (!permitted) {
+    if (!permitted && user.emailVerified) {
       try {
         const [permSnap, userSnap] = await Promise.all([
           getDoc(doc(db, "permissions", user.uid)),
@@ -204,7 +216,7 @@ onAuthStateChanged(auth, async (user) => {
         ]);
 
         const role = userSnap.exists() ? (userSnap.data().role || '') : '';
-        const isPrivileged = /(admin|president|boss|executive|chief)/i.test(role);
+        const isPrivileged = role === 'Admin' || role === 'El Presidente';
         const appIds = permSnap.exists() ? (permSnap.data().appIds || []) : [];
 
         let emailAppIds = [];
@@ -240,6 +252,10 @@ onAuthStateChanged(auth, async (user) => {
       state.unsubscribeReceipts = null;
     }
     state.receipts = [];
+    try {
+      localStorage.removeItem('HGS_RECEIPTS_LOCAL');
+      localStorage.removeItem('HGS_ACTIVE_USER_ID');
+    } catch {}
   }
   renderApp();
 });
@@ -274,8 +290,9 @@ function subscribeToReceipts() {
     });
 
     state.receipts = items;
+    purgeExpiredTrashReceipts(items);
     try {
-      localStorage.setItem('HGS_RECEIPTS_LOCAL', JSON.stringify(items.slice(0, 15)));
+      localStorage.setItem('HGS_RECEIPTS_LOCAL', JSON.stringify(items.filter(r => !r.deletedAt).slice(0, 15)));
     } catch (e) {}
 
     renderApp();
@@ -330,8 +347,10 @@ function renderApp() {
     return;
   }
 
-  const receiptCount = state.receipts.length;
+  const activeCount = state.receipts.filter(r => !r.deletedAt).length;
+  const trashCount = state.receipts.filter(r => Boolean(r.deletedAt)).length;
   const isCapturedView = state.activeView === 'captured-receipts';
+  const isTrashView = state.activeView === 'trash';
   const isMobile = isMobileOrTablet();
   const entryTabLabel = isMobile ? 'Capture' : 'Upload';
 
@@ -358,13 +377,17 @@ function renderApp() {
 
       <!-- Segmented Control Switcher -->
       <div class="receipt-segmented-control">
-        <button type="button" class="receipt-segment-btn ${!isCapturedView ? 'active' : ''}" id="btn-tab-capture">
+        <button type="button" class="receipt-segment-btn ${!isCapturedView && !isTrashView ? 'active' : ''}" id="btn-tab-capture">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
           ${entryTabLabel}
         </button>
         <button type="button" class="receipt-segment-btn ${isCapturedView ? 'active' : ''}" id="btn-tab-captured-receipts">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-          Captured Receipts
+          Captured Receipts (${activeCount})
+        </button>
+        <button type="button" class="receipt-segment-btn ${isTrashView ? 'active' : ''}" id="btn-tab-trash-receipts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          Trash (${trashCount})
         </button>
       </div>
     </header>
@@ -399,7 +422,13 @@ function renderApp() {
     renderApp();
   });
 
+  document.getElementById('btn-tab-trash-receipts')?.addEventListener('click', () => {
+    state.activeView = 'trash';
+    renderApp();
+  });
+
   document.getElementById('btn-app-logout')?.addEventListener('click', () => {
+    try { localStorage.removeItem('HGS_RECEIPTS_LOCAL'); } catch {}
     signOut(auth).then(() => showToast('Signed out.'));
   });
 
@@ -419,6 +448,8 @@ function renderApp() {
     renderReceiptUploadView();
   } else if (state.activeView === 'preview') {
     renderReceiptPreviewView();
+  } else if (state.activeView === 'trash') {
+    renderTrashedReceiptsView();
   } else {
     renderCapturedReceiptsView();
   }
@@ -831,7 +862,7 @@ function renderCapturedReceiptsView() {
   let receiptsList = [];
 
   for (const r of state.receipts) {
-    if (!r || !r.id || seenIds.has(r.id)) continue;
+    if (!r || !r.id || r.deletedAt || seenIds.has(r.id)) continue;
     const sig = `${r.userId || ''}_${r.receiptDate || ''}_${r.fileSize || 0}_${(r.notes || '').trim()}`;
     if (r.fileSize && seenSignatures.has(sig)) continue;
     seenIds.add(r.id);
@@ -956,7 +987,7 @@ function renderCapturedReceiptsView() {
                           <span class="receipt-card-pdf-tag">PDF</span>
                         </div>
                       ` : `
-                        <img src="${escapeHTML(r.downloadUrl)}" alt="Receipt thumbnail" class="receipt-card-thumb-img" loading="lazy">
+                        <img src="${escapeHTML(sanitizeMediaUrl(r.downloadUrl))}" alt="Receipt thumbnail" class="receipt-card-thumb-img" loading="lazy">
                       `}
                     </div>
                     <div class="receipt-card-meta">
@@ -998,7 +1029,7 @@ function renderCapturedReceiptsView() {
                               <span>PDF</span>
                             </div>
                           ` : `
-                            <img src="${escapeHTML(r.downloadUrl)}" class="receipts-table-thumb" alt="thumbnail" loading="lazy">
+                            <img src="${escapeHTML(sanitizeMediaUrl(r.downloadUrl))}" class="receipts-table-thumb" alt="thumbnail" loading="lazy">
                           `}
                         </td>
                         <td class="receipts-table-date">${escapeHTML(dateDisplay)}</td>
@@ -1130,7 +1161,7 @@ function renderInspectorHTML(receipt) {
           </div>
           <span class="inspector-zoom-hint">Click to preview PDF</span>
         ` : `
-          <img src="${escapeHTML(receipt.downloadUrl)}" alt="Receipt inspector view" class="inspector-img">
+          <img src="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" alt="Receipt inspector view" class="inspector-img">
           <span class="inspector-zoom-hint">Click to enlarge</span>
         `}
       </div>
@@ -1166,7 +1197,7 @@ function renderInspectorHTML(receipt) {
         </div>
 
         <div class="inspector-actions">
-          <a href="${escapeHTML(receipt.downloadUrl)}" target="_blank" download="receipt_${receipt.receiptDate}_${receipt.id}.${fileExt}" class="btn-ios inspector-btn-download">
+          <a href="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" target="_blank" rel="noopener noreferrer" download="receipt_${escapeHTML(receipt.receiptDate)}_${escapeHTML(receipt.id)}.${fileExt}" class="btn-ios inspector-btn-download">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;margin-right:4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
             Download ${isPdf ? 'PDF' : 'JPEG'}
           </a>
@@ -1193,7 +1224,7 @@ function attachInspectorListeners(receipt) {
   });
 
   document.getElementById('btn-delete-receipt')?.addEventListener('click', () => {
-    if (confirm('Are you sure you want to permanently delete this receipt?')) {
+    if (confirm('Are you sure you want to delete this receipt? It will be moved to Trash and permanently deleted after 30 days.')) {
       deleteReceiptRecord(receipt.id, receipt.storagePath);
     }
   });
@@ -1234,7 +1265,7 @@ function openMobileReceiptDetailModal(receipt) {
               </div>
               <span class="inspector-zoom-hint">Tap to preview PDF</span>
             ` : `
-              <img src="${escapeHTML(receipt.downloadUrl)}" alt="Receipt photo" class="inspector-img">
+              <img src="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" alt="Receipt photo" class="inspector-img">
               <span class="inspector-zoom-hint">Tap photo to view full size</span>
             `}
           </div>
@@ -1270,7 +1301,7 @@ function openMobileReceiptDetailModal(receipt) {
             </div>
 
             <div class="inspector-actions">
-              <a href="${escapeHTML(receipt.downloadUrl)}" target="_blank" download="receipt_${receipt.receiptDate}_${receipt.id}.${fileExt}" class="btn-ios inspector-btn-download">
+              <a href="${escapeHTML(sanitizeMediaUrl(receipt.downloadUrl))}" target="_blank" rel="noopener noreferrer" download="receipt_${escapeHTML(receipt.receiptDate)}_${escapeHTML(receipt.id)}.${fileExt}" class="btn-ios inspector-btn-download">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;margin-right:4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 Download ${isPdf ? 'PDF' : 'JPEG'}
               </a>
@@ -1311,7 +1342,7 @@ function openMobileReceiptDetailModal(receipt) {
   });
 
   document.getElementById('btn-mobile-delete-receipt')?.addEventListener('click', async () => {
-    if (confirm('Are you sure you want to permanently delete this receipt?')) {
+    if (confirm('Are you sure you want to delete this receipt? It will be moved to Trash and permanently deleted after 30 days.')) {
       closeModal();
       await deleteReceiptRecord(receipt.id, receipt.storagePath);
     }
@@ -1335,8 +1366,130 @@ async function updateReceiptMetadata(receiptId, updateFields) {
   }
 }
 
-// Delete receipt document and storage file
-async function deleteReceiptRecord(receiptId, storagePath) {
+// Auto-purge trashed receipts older than 30 days
+async function purgeExpiredTrashReceipts(items) {
+  const now = Date.now();
+  const expired = items.filter(r => r.deletedAt && r.purgeAfter && new Date(r.purgeAfter).getTime() <= now);
+  for (const r of expired) {
+    try {
+      await permanentlyDeleteReceiptRecord(r.id, r.storagePath, true);
+    } catch {}
+  }
+}
+
+// Render 30-Day Trash Bin View
+function renderTrashedReceiptsView() {
+  const container = document.getElementById('receipt-vault-view-container');
+  if (!container) return;
+
+  const trashed = state.receipts
+    .filter(r => Boolean(r.deletedAt))
+    .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
+
+  const now = Date.now();
+
+  container.innerHTML = `
+    <div class="receipts-viewer-wrap">
+      <div class="receipts-toolbar" style="justify-content: space-between;">
+        <div>
+          <strong style="font-size: 0.95rem;">Trash Bin (30-Day Retention)</strong>
+          <div style="font-size: 0.78rem; color: var(--text-secondary);">Deleted receipts remain recoverable for 30 days before automatic permanent removal.</div>
+        </div>
+      </div>
+      <div class="receipts-content-pane" style="width: 100%; padding: 1rem;">
+        ${trashed.length === 0 ? `
+          <div class="receipts-empty-state">
+            <h4>Trash is Empty</h4>
+            <p>No deleted receipts are currently in the 30-day Trash Bin.</p>
+          </div>
+        ` : `
+          <div class="receipts-grid">
+            ${trashed.map(r => {
+              const purgeMs = r.purgeAfter ? new Date(r.purgeAfter).getTime() : (new Date(r.deletedAt).getTime() + 30 * 24 * 60 * 60 * 1000);
+              const daysLeft = Math.max(0, Math.ceil((purgeMs - now) / (24 * 60 * 60 * 1000)));
+              const dateDisplay = formatReceiptDate(r.receiptDate);
+              return `
+                <div class="receipt-card-item" data-id="${escapeHTML(r.id)}" style="cursor: default;">
+                  <div class="receipt-card-thumb-wrap ${isPdfReceipt(r) ? 'receipt-card-thumb-pdf' : ''}">
+                    ${isPdfReceipt(r) ? `
+                      <div class="receipt-pdf-thumb-content">
+                        <span class="receipt-card-pdf-tag">PDF</span>
+                      </div>
+                    ` : `
+                      <img src="${escapeHTML(sanitizeMediaUrl(r.downloadUrl))}" alt="Trashed receipt" class="receipt-card-thumb-img" loading="lazy">
+                    `}
+                  </div>
+                  <div class="receipt-card-meta">
+                    <span class="receipt-card-date">${escapeHTML(dateDisplay)}</span>
+                    <span class="receipt-card-notes">${escapeHTML(r.notes || 'No notes')}</span>
+                    <span style="font-size: 0.7rem; color: #f59e0b; margin-top: 2px;">${daysLeft}d remaining</span>
+                  </div>
+                  <div style="display: flex; gap: 0.4rem; margin-top: 0.5rem;">
+                    <button type="button" class="btn-ios-small btn-restore-receipt" data-id="${escapeHTML(r.id)}" style="flex: 1;">Restore</button>
+                    <button type="button" class="btn-ios-small btn-ios-danger btn-perm-delete-receipt" data-id="${escapeHTML(r.id)}" data-path="${escapeHTML(r.storagePath || '')}" style="flex: 1;">Delete Now</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll('.btn-restore-receipt').forEach(btn => {
+    btn.addEventListener('click', () => restoreReceiptRecord(btn.dataset.id));
+  });
+  container.querySelectorAll('.btn-perm-delete-receipt').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (confirm('Permanently delete this receipt? This cannot be undone.')) {
+        permanentlyDeleteReceiptRecord(btn.dataset.id, btn.dataset.path, false);
+      }
+    });
+  });
+}
+
+// Soft-delete receipt to 30-day Trash Bin
+async function deleteReceiptRecord(receiptId, _storagePath) {
+  try {
+    const now = Date.now();
+    const trashFields = {
+      deletedAt: new Date(now).toISOString(),
+      deletedBy: auth.currentUser?.email || 'user',
+      purgeAfter: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    await updateDoc(doc(db, "receipts", receiptId), trashFields);
+
+    const idx = state.receipts.findIndex(r => r.id === receiptId);
+    if (idx !== -1) Object.assign(state.receipts[idx], trashFields);
+    state.selectedForBatch.delete(receiptId);
+    if (state.selectedReceiptId === receiptId) {
+      state.selectedReceiptId = state.receipts.find(r => !r.deletedAt)?.id || null;
+    }
+
+    showToast('Receipt moved to Trash (30-day retention).');
+    renderApp();
+  } catch (err) {
+    console.error('Trash move error:', err);
+    showToast('Failed to move receipt to Trash.', false);
+  }
+}
+
+async function restoreReceiptRecord(receiptId) {
+  try {
+    const clearFields = { deletedAt: null, deletedBy: null, purgeAfter: null };
+    await updateDoc(doc(db, "receipts", receiptId), clearFields);
+    const idx = state.receipts.findIndex(r => r.id === receiptId);
+    if (idx !== -1) Object.assign(state.receipts[idx], clearFields);
+    showToast('✓ Receipt restored.');
+    renderApp();
+  } catch (err) {
+    console.error('Restore error:', err);
+    showToast('Failed to restore receipt.', false);
+  }
+}
+
+async function permanentlyDeleteReceiptRecord(receiptId, storagePath, silent = false) {
   try {
     await deleteDoc(doc(db, "receipts", receiptId));
 
@@ -1350,14 +1503,18 @@ async function deleteReceiptRecord(receiptId, storagePath) {
     state.receipts = state.receipts.filter(r => r.id !== receiptId);
     state.selectedForBatch.delete(receiptId);
     if (state.selectedReceiptId === receiptId) {
-      state.selectedReceiptId = state.receipts[0]?.id || null;
+      state.selectedReceiptId = state.receipts.find(r => !r.deletedAt)?.id || null;
     }
 
-    showToast('Receipt deleted successfully.');
-    renderCapturedReceiptsView();
+    if (!silent) {
+      showToast('Receipt permanently deleted.');
+      renderApp();
+    }
   } catch (err) {
-    console.error('Delete error:', err);
-    showToast('Failed to delete receipt.', false);
+    if (!silent) {
+      console.error('Delete error:', err);
+      showToast('Failed to delete receipt.', false);
+    }
   }
 }
 
@@ -1370,6 +1527,7 @@ function openReceiptZoomModal(receipt) {
   if (!modal) return;
 
   const isPdf = isPdfReceipt(receipt);
+  const safeMediaUrl = sanitizeMediaUrl(receipt.downloadUrl);
   if (title) title.textContent = `${formatReceiptDate(receipt.receiptDate)} - ${receipt.notes || (isPdf ? 'PDF Document' : 'Receipt Photo')}`;
 
   if (isPdf) {
@@ -1383,7 +1541,7 @@ function openReceiptZoomModal(receipt) {
     }
     if (frame) {
       frame.style.display = 'block';
-      frame.src = receipt.downloadUrl;
+      frame.src = safeMediaUrl;
     }
   } else {
     const frame = document.getElementById('receipt-zoom-pdf-frame');
@@ -1393,7 +1551,7 @@ function openReceiptZoomModal(receipt) {
     }
     if (img) {
       img.style.display = 'block';
-      img.src = receipt.downloadUrl;
+      img.src = safeMediaUrl;
     }
   }
   modal.style.display = 'flex';
@@ -1507,4 +1665,13 @@ if (window.navigator.standalone) {
       }
     }
   }, false);
+}
+
+// Service Worker Registration
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' })
+      .then(reg => console.log('Receipts SW registered:', reg.scope))
+      .catch(err => console.warn('SW registration warning:', err));
+  });
 }

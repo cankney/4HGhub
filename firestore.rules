@@ -7,98 +7,281 @@ service cloud.firestore {
     // ===============================================================
     //
     // Collection: apps
-    // Document ID: app string (e.g. 'inventory')
+    // Document ID: appId string (e.g. 'inventory')
     // Fields:
-    //   - id: string (required) - unique ID
-    //   - name: string (required, size < 100) - app display name
-    //   - link: string (required) - target URL
-    //   - icon: string (required) - vector icon key
-    //   - order: number (required) - display sorting order
-    //   - type: string (required) - 'app' or 'folder'
-    //   - sectionId: string (required) - section ID
-    //   - appIds: list (optional, max size 50) - folder sub-apps list
+    //   - id: string (required, immutable, <= 100)
+    //   - name: string (required, 1..100)
+    //   - order: number (required)
+    //   - type: string (required, 'app' or 'folder')
+    //   - sectionId: string (required, 1..100)
+    //   - link: string (optional, valid URL or safe relative path)
+    //   - icon: string (optional, <= 300)
+    //   - appIds: list (optional, <= 50)
+    //   - deviceTarget: string (optional, 'all' | 'desktop' | 'mobile')
+    //   - allUsers: bool (optional)
+    //   - fallbackIcon: string (optional, <= 50)
     //
     // Collection: sections
-    // Document ID: section string (e.g. 'default')
+    // Document ID: sectionId string
     // Fields:
-    //   - id: string (required) - unique ID
-    //   - name: string (required, size < 100) - section title
-    //   - order: number (required) - section vertical sort order
+    //   - id: string (required, <= 100)
+    //   - name: string (required, 1..100)
+    //   - order: number (required)
     //
     // Collection: broadcasts
-    // Document ID: broadcast string (e.g. 'b-1')
+    // Document ID: broadcastId string
     // Fields:
-    //   - id: string (required) - unique ID
-    //   - title: string (required, size < 150) - announcement headline
-    //   - body: string (required, size < 2000) - announcement details
-    //   - time: string (required, size < 50) - display timestamp string
+    //   - id: string (required, <= 100)
+    //   - title: string (required, 1..150)
+    //   - body: string (required, 1..2000)
+    //   - time: string (required, 1..50)
     //
     // Collection: users
-    // Document ID: uid string (Firebase Auth UID)
+    // Document ID: Firebase Auth UID or 'email_' + email
     // Fields:
-    //   - id: string (required) - matches document ID
-    //   - name: string (required, size < 100) - employee display name
-    //   - email: string (required) - sign-in email address
-    //   - role: string (required) - privilege role
+    //   - id: string (required, immutable for non-admin, <= 128)
+    //   - name: string (required, 1..100)
+    //   - email: string (required, immutable for non-admin, valid email)
+    //   - role: string (required, immutable for non-admin, 1..50)
     //
     // Collection: permissions
-    // Document ID: uid string
+    // Document ID: Firebase Auth UID or 'email_' + email
     // Fields:
-    //   - appIds: list (required, max size 100) - permitted application IDs list
+    //   - appIds: list (required, <= 100)
+    //
+    // Collection: polls
+    // Document ID: pollId string
+    // Fields:
+    //   - id: string (required)
+    //   - question: string (required, 1..300)
+    //   - options: list (required, 2..4)
+    //   - createdBy: string (required, immutable)
+    //   - creatorName: string (required, <= 100)
+    //   - createdAt: any (required)
+    //   - status: string (required, 'active' or 'closed')
+    //   - votes: list (required, <= 500)
+    //
+    // Collection: suggestions
+    // Document ID: suggestionId string
+    // Fields:
+    //   - id: string (required)
+    //   - text: string (required, 1..5000)
+    //   - userId: string (required, matches auth.uid)
+    //   - userName: string (required, <= 100)
+    //   - userEmail: string (required, <= 320)
+    //   - createdAt: any (required)
+    //
+    // Collection: forkliftConfig
+    // Document ID: docId string
+    //
+    // Collection: forkliftChecklists
+    // Document ID: checklistId string
+    // Fields:
+    //   - submittedByUid: string (required, matches auth.uid)
+    //   - items: list (required, <= 100)
+    //   - notes: string (optional, <= 2000)
+    //
+    // Collection: receipts
+    // Document ID: receiptId string
+    // Fields:
+    //   - id, userId (immutable), userEmail, userName, receiptDate, notes (<= 2000),
+    //     fileType ('image'|'pdf'), fileName, storagePath, downloadUrl, fileSize,
+    //     createdAt (immutable), deletedAt (optional), deletedBy (optional), purgeAfter (optional)
+    //
+    // Collection: warehouseTwin
+    // Document ID: docId string ('warehouse_twin_state' writable by warehouse-3d users)
     //
     // ===============================================================
 
     // ===============================================================
     // Helper Functions
     // ===============================================================
-    
+
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token.email_verified == true;
     }
-    
+
     function isOwner(userId) {
       return isAuthenticated() && (
         request.auth.uid == userId ||
         (request.auth.token.email != null && userId == 'email_' + request.auth.token.email)
       );
     }
-    
-    // Check if the current user has the Admin/El Presidente role in database OR is the bootstrap email
+
     function isAdmin() {
       return isAuthenticated() && (
         (request.auth.token.email != null && request.auth.token.email == 'cole@4hgs.com') ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role != null &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.matches("(?i).*(admin|president|boss|executive|chief).*")) ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['Admin', 'El Presidente']) ||
         (request.auth.token.email != null &&
-         exists(path("/databases/" + database + "/documents/users/email_" + request.auth.token.email)) &&
-         get(path("/databases/" + database + "/documents/users/email_" + request.auth.token.email)).data.role != null &&
-         get(path("/databases/" + database + "/documents/users/email_" + request.auth.token.email)).data.role.matches("(?i).*(admin|president|boss|executive|chief).*"))
+         exists(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)) &&
+         get(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)).data.get('role', '') in ['Admin', 'El Presidente'])
       );
     }
-    
-    // Validate email format
+
     function isValidEmail(email) {
       return email is string &&
-        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
-    }
-    
-    // Validate URL format
-    function isValidUrl(url) {
-      return url is string &&
-        (url.matches("^https://.*") || url.matches("^http://.*"));
+        email.size() <= 320 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
     }
 
-    // Check if user has permission for a specific app ID in permissions matrix
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        url.matches('^https?://.*');
+    }
+
+    function isValidAppLink(link) {
+      return link is string &&
+        link.size() <= 2048 &&
+        (isValidUrl(link) || link.matches('^(apps/|/)?[a-zA-Z0-9._/-]+$'));
+    }
+
     function hasAppPermission(appId) {
       return isAuthenticated() && (
         isAdmin() ||
         (exists(/databases/$(database)/documents/permissions/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/permissions/$(request.auth.uid)).data.appIds.hasAny([appId])) ||
+         get(/databases/$(database)/documents/permissions/$(request.auth.uid)).data.get('appIds', []).hasAny([appId])) ||
         (request.auth.token.email != null &&
-         exists(path("/databases/" + database + "/documents/permissions/email_" + request.auth.token.email)) &&
-         get(path("/databases/" + database + "/documents/permissions/email_" + request.auth.token.email)).data.appIds.hasAny([appId]))
+         exists(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)) &&
+         get(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)).data.get('appIds', []).hasAny([appId]))
       );
+    }
+
+    // ===============================================================
+    // Domain Validator Functions
+    // ===============================================================
+
+    function isValidApp(appId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'id', 'name', 'order', 'type', 'sectionId',
+          'link', 'icon', 'appIds', 'deviceTarget', 'allUsers', 'fallbackIcon'
+        ]) &&
+        data.keys().hasAll(['id', 'name', 'order', 'type', 'sectionId']) &&
+        data.id is string && data.id == appId && data.id.size() > 0 && data.id.size() <= 100 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        data.order is number &&
+        data.type in ['app', 'folder'] &&
+        data.sectionId is string && data.sectionId.size() > 0 && data.sectionId.size() <= 100 &&
+        (!('link' in data) || isValidAppLink(data.link)) &&
+        (!('icon' in data) || (data.icon is string && data.icon.size() <= 300)) &&
+        (!('appIds' in data) || (data.appIds is list && data.appIds.size() <= 50)) &&
+        (!('deviceTarget' in data) || data.deviceTarget in ['all', 'desktop', 'mobile']) &&
+        (!('allUsers' in data) || data.allUsers is bool) &&
+        (!('fallbackIcon' in data) || (data.fallbackIcon is string && data.fallbackIcon.size() <= 50));
+    }
+
+    function isValidSection(sectionId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['id', 'name', 'order']) &&
+        data.keys().hasAll(['id', 'name', 'order']) &&
+        data.id is string && data.id == sectionId && data.id.size() > 0 && data.id.size() <= 100 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        data.order is number;
+    }
+
+    function isValidBroadcast(broadcastId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['id', 'title', 'body', 'time']) &&
+        data.keys().hasAll(['id', 'title', 'body', 'time']) &&
+        data.id is string && data.id == broadcastId && data.id.size() > 0 && data.id.size() <= 100 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 150 &&
+        data.body is string && data.body.size() > 0 && data.body.size() <= 2000 &&
+        data.time is string && data.time.size() > 0 && data.time.size() <= 50;
+    }
+
+    function isValidUser(userId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['id', 'name', 'email', 'role']) &&
+        data.keys().hasAll(['id', 'name', 'email', 'role']) &&
+        data.id is string && data.id == userId && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        isValidEmail(data.email) &&
+        data.role is string && data.role.size() > 0 && data.role.size() <= 50;
+    }
+
+    function isValidPermission() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['appIds']) &&
+        data.keys().hasAll(['appIds']) &&
+        data.appIds is list && data.appIds.size() <= 100;
+    }
+
+    function isValidPoll(pollId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'id', 'question', 'options', 'createdBy', 'creatorName', 'createdAt', 'status', 'votes'
+        ]) &&
+        data.keys().hasAll([
+          'id', 'question', 'options', 'createdBy', 'creatorName', 'createdAt', 'status', 'votes'
+        ]) &&
+        data.id is string && data.id == pollId && data.id.size() > 0 && data.id.size() <= 100 &&
+        data.question is string && data.question.size() > 0 && data.question.size() <= 300 &&
+        data.options is list && data.options.size() >= 2 && data.options.size() <= 4 &&
+        data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 128 &&
+        data.creatorName is string && data.creatorName.size() <= 100 &&
+        data.status in ['active', 'closed'] &&
+        data.votes is list && data.votes.size() <= 500;
+    }
+
+    function isValidSuggestion(suggestionId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['id', 'text', 'userId', 'userName', 'userEmail', 'createdAt']) &&
+        data.keys().hasAll(['id', 'text', 'userId', 'userName', 'userEmail', 'createdAt']) &&
+        data.id is string && data.id == suggestionId && data.id.size() > 0 && data.id.size() <= 100 &&
+        data.text is string && data.text.size() > 0 && data.text.size() <= 5000 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.userName is string && data.userName.size() <= 100 &&
+        data.userEmail is string && data.userEmail.size() <= 320;
+    }
+
+    function isValidForkliftChecklist() {
+      let data = request.resource.data;
+      return data.keys().hasAll(['submittedByUid', 'items']) &&
+        data.submittedByUid is string && data.submittedByUid.size() > 0 && data.submittedByUid.size() <= 128 &&
+        data.items is list && data.items.size() <= 100 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000));
+    }
+
+    function isValidReceiptCreate(receiptId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'receiptDate', 'notes',
+          'fileType', 'fileName', 'storagePath', 'downloadUrl', 'fileSize', 'createdAt'
+        ]) &&
+        data.keys().hasAll([
+          'id', 'userId', 'userEmail', 'userName', 'receiptDate', 'notes',
+          'fileType', 'fileName', 'storagePath', 'downloadUrl', 'fileSize', 'createdAt'
+        ]) &&
+        data.id is string && data.id == receiptId && data.id.size() > 0 && data.id.size() <= 100 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.userEmail is string && data.userEmail.size() <= 320 &&
+        data.userName is string && data.userName.size() <= 100 &&
+        data.receiptDate is string && data.receiptDate.size() <= 50 &&
+        data.notes is string && data.notes.size() <= 2000 &&
+        data.fileType in ['image', 'pdf'] &&
+        data.fileName is string && data.fileName.size() <= 255 &&
+        data.storagePath is string && data.storagePath.size() <= 500 &&
+        data.downloadUrl is string && (
+          data.downloadUrl.matches('^https://firebasestorage\\.googleapis\\.com/.*') ||
+          data.downloadUrl.matches('^data:(image/(jpeg|png|webp|gif)|application/pdf);base64,.*')
+        ) &&
+        data.fileSize is number && data.fileSize >= 0;
+    }
+
+    function isValidReceiptUpdate() {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'receiptDate', 'notes',
+          'fileType', 'fileName', 'storagePath', 'downloadUrl', 'fileSize', 'createdAt',
+          'deletedAt', 'deletedBy', 'purgeAfter'
+        ]) &&
+        (!('receiptDate' in data) || (data.receiptDate is string && data.receiptDate.size() <= 50)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+        (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is string || data.deletedAt is timestamp || data.deletedAt is number) &&
+        (!('deletedBy' in data) || data.deletedBy == null || (data.deletedBy is string && data.deletedBy.size() <= 320)) &&
+        (!('purgeAfter' in data) || data.purgeAfter == null || data.purgeAfter is string || data.purgeAfter is timestamp || data.purgeAfter is number);
     }
 
     // ===============================================================
@@ -108,76 +291,116 @@ service cloud.firestore {
     // Apps directory
     match /apps/{appId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow create, update: if isAdmin() && isValidApp(appId);
+      allow delete: if isAdmin();
     }
 
     // Dashboard sections
     match /sections/{sectionId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow create, update: if isAdmin() && isValidSection(sectionId);
+      allow delete: if isAdmin();
     }
 
     // News broadcasts
     match /broadcasts/{broadcastId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow create, update: if isAdmin() && isValidBroadcast(broadcastId);
+      allow delete: if isAdmin();
     }
 
-    // Users Profiles
+    // User profiles
     match /users/{userId} {
-      // User can read their own profile, Admin can read/write all, or if email matches authenticated user email
-      allow read: if isOwner(userId) || isAdmin() || (isAuthenticated() && resource.data.email == request.auth.token.email);
-      // Allow self-creation on first sign-in. Let them write their actual role if it matches pre-authorized email_ role.
-      allow create: if isAuthenticated() && (
+      allow read: if isOwner(userId) ||
+        isAdmin() ||
+        (isAuthenticated() && resource.data.email == request.auth.token.email);
+
+      allow create: if isValidUser(userId) && (
         isAdmin() || (
-          isOwner(userId) && (
-            (request.resource.data.role == 'Shipping' && request.resource.data.email == request.auth.token.email) ||
-            (exists(path("/databases/" + database + "/documents/users/email_" + request.auth.token.email)) &&
-             request.resource.data.role == get(path("/databases/" + database + "/documents/users/email_" + request.auth.token.email)).data.role &&
-             request.resource.data.email == request.auth.token.email)
+          isOwner(userId) &&
+          userId == request.auth.uid &&
+          request.resource.data.id == request.auth.uid &&
+          request.resource.data.email == request.auth.token.email && (
+            request.resource.data.role == 'Shipping' || (
+              request.auth.token.email != null &&
+              exists(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)) &&
+              request.resource.data.role == get(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)).data.role
+            )
           )
         )
       );
-      // Admin can update any role, self can update only profile fields (but role must remain unchanged)
-      allow update: if isAuthenticated() && (
+
+      allow update: if isValidUser(userId) && (
         isAdmin() || (
-          isOwner(userId) && 
+          isOwner(userId) &&
+          request.resource.data.id == resource.data.id &&
           request.resource.data.role == resource.data.role &&
           request.resource.data.email == resource.data.email
         )
       );
+
       allow delete: if isAdmin();
     }
 
     // Access permissions matrix
     match /permissions/{userId} {
-      // User can read their own access map, Admin can do all, or if associated user document matches user email
-      allow read: if isOwner(userId) || isAdmin() || (
-        isAuthenticated() && 
-        exists(/databases/$(database)/documents/users/$(userId)) &&
-        get(/databases/$(database)/documents/users/$(userId)).data.email == request.auth.token.email
+      allow read: if isOwner(userId) ||
+        isAdmin() ||
+        (isAuthenticated() &&
+         exists(/databases/$(database)/documents/users/$(userId)) &&
+         get(/databases/$(database)/documents/users/$(userId)).data.email == request.auth.token.email);
+
+      allow create: if isValidPermission() && (
+        isAdmin() || (
+          isAuthenticated() &&
+          userId == request.auth.uid && (
+            request.resource.data.appIds.hasOnly(['catalog', 'ai-troubleshoot']) || (
+              request.auth.token.email != null &&
+              exists(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)) &&
+              request.resource.data.appIds == get(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)).data.appIds
+            )
+          )
+        )
       );
-      allow create: if isOwner(userId) || isAdmin();
-      allow update, delete: if isAdmin();
+
+      allow update: if isAdmin() && isValidPermission();
+      allow delete: if isAdmin();
     }
 
     // Polls
     match /polls/{pollId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if isAuthenticated() && (
-        isAdmin() || 
-        resource.data.createdBy == request.auth.uid || 
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+
+      allow create: if isAuthenticated() &&
+        isValidPoll(pollId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.votes.size() == 0;
+
+      allow update: if isAuthenticated() && isValidPoll(pollId) && (
+        isAdmin() ||
+        (resource.data.createdBy == request.auth.uid &&
+         request.resource.data.createdBy == resource.data.createdBy) ||
+        (resource.data.status == 'active' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes']) &&
+         request.resource.data.votes.size() == resource.data.votes.size() + 1 &&
+         request.resource.data.votes[0:resource.data.votes.size()] == resource.data.votes &&
+         request.resource.data.votes[resource.data.votes.size()] is map &&
+         request.resource.data.votes[resource.data.votes.size()].uid == request.auth.uid)
       );
-      allow delete: if isAuthenticated() && (isAdmin() || resource.data.createdBy == request.auth.uid);
+
+      allow delete: if isAuthenticated() && (
+        isAdmin() || resource.data.createdBy == request.auth.uid
+      );
     }
 
     // Suggestions
     match /suggestions/{suggestionId} {
-      allow read: if isAdmin();
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow delete: if isAdmin();
+      allow read, delete: if isAdmin();
+      allow create: if isAuthenticated() &&
+        isValidSuggestion(suggestionId) &&
+        request.resource.data.userId == request.auth.uid;
+      allow update: if false;
     }
 
     // Forklift safety configuration and operator records
@@ -189,17 +412,41 @@ service cloud.firestore {
     // Forklift safety checklist completed submissions
     match /forkliftChecklists/{checklistId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && request.resource.data.submittedByUid == request.auth.uid;
-      allow update, delete: if isAdmin();
+      allow create: if isAuthenticated() &&
+        isValidForkliftChecklist() &&
+        request.resource.data.submittedByUid == request.auth.uid;
+      allow update: if isAdmin() && isValidForkliftChecklist();
+      allow delete: if isAdmin();
     }
 
-    // Receipts storage & metadata records
+    // Receipts storage & metadata records (shared edit/delete + 30-day Trash Bin)
     match /receipts/{receiptId} {
       allow read: if hasAppPermission('receipt-vault');
-      allow create: if hasAppPermission('receipt-vault') && request.resource.data.userId == request.auth.uid;
-      allow update: if hasAppPermission('receipt-vault');
+
+      allow create: if hasAppPermission('receipt-vault') &&
+        isValidReceiptCreate(receiptId) &&
+        request.resource.data.userId == request.auth.uid;
+
+      allow update: if hasAppPermission('receipt-vault') &&
+        isValidReceiptUpdate() &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'receiptDate', 'notes', 'deletedAt', 'deletedBy', 'purgeAfter'
+        ]);
+
       allow delete: if hasAppPermission('receipt-vault');
+    }
+
+    // Warehouse 3D Digital Twin state
+    match /warehouseTwin/{docId} {
+      allow read: if hasAppPermission('warehouse-3d');
+      allow write: if isAdmin() || (docId == 'warehouse_twin_state' && hasAppPermission('warehouse-3d'));
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
-

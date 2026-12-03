@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Receipt Vault</title>
 
   <!-- Web App Manifest for Standalone Receipt App -->
@@ -157,20 +158,9 @@
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
   <!-- JSZip Library for Batch Receipt Export -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
-  <!-- Dedicated Receipt App Logic -->
-  <script type="module" src="receipts.js?v=5.4.8"></script>
-
-  <!-- Service Worker Registration -->
-  <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js', { scope: './' })
-          .then(reg => console.log('Receipts SW registered:', reg.scope))
-          .catch(err => console.warn('SW registration warning:', err));
-      });
-    }
-  </script>
+  <!-- Dedicated Receipt App Logic (also registers Service Worker) -->
+  <script type="module" src="receipts.js?v=5.4.9"></script>
 </body>
 </html>

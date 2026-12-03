@@ -1,14 +1,51 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    function isVerifiedAuth() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedAuth() && (
+        request.auth.token.email == 'cole@4hgs.com' ||
+        (firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+         firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['Admin', 'El Presidente'])
+      );
+    }
+
+    function hasReceiptVaultAccess() {
+      return isVerifiedAuth() && (
+        isAdmin() ||
+        (firestore.exists(/databases/(default)/documents/permissions/$(request.auth.uid)) &&
+         firestore.get(/databases/(default)/documents/permissions/$(request.auth.uid)).data.appIds.hasAny(['receipt-vault'])) ||
+        (request.auth.token.email != null &&
+         firestore.exists(/databases/(default)/documents/permissions/email_$(request.auth.token.email)) &&
+         firestore.get(/databases/(default)/documents/permissions/email_$(request.auth.token.email)).data.appIds.hasAny(['receipt-vault']))
+      );
+    }
+
     match /receipts/{userId}/{fileName} {
-      // Authenticated users can read receipt assets from the shared vault
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId
+      // Shared read & delete for permitted Receipt Vault users and Admins
+      allow read, delete: if hasReceiptVaultAccess();
+      allow create, update: if hasReceiptVaultAccess()
+                   && request.auth.uid == userId
                    && request.resource.size < 15 * 1024 * 1024
                    && (request.resource.contentType.matches('image/.*') || request.resource.contentType == 'application/pdf');
-      // Authenticated users can delete receipts when removing records
-      allow delete: if request.auth != null;
+    }
+
+    // Authenticated employee access only for Benefits & Forklift PDFs
+    match /benefits/{fileName} {
+      allow read: if isVerifiedAuth();
+      allow write: if false;
+    }
+
+    match /forklift/{fileName} {
+      allow read: if isVerifiedAuth();
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
     }
   }
 }

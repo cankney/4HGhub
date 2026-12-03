@@ -3,8 +3,8 @@ import https from 'node:https';
 import http from 'node:http';
 import { URL } from 'node:url';
 
-// In-memory cache of consoleId by apiKey to avoid re-querying /v1/hosts on every snapshot
-let cachedConsoleId: string | null = '6C63F87AF3F700000000091F2C0C00000000099C30EF00000000682F238C:58244400';
+// In-memory cache of consoleId discovered from /v1/hosts
+let cachedConsoleId: string | null = null;
 
 interface CachedSnapshot {
   buffer: Buffer;
@@ -94,35 +94,27 @@ function fetchSnapshotBuffer(
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const cameraId = searchParams.get('id');
-  const host =
-    searchParams.get('host') ||
-    process.env.UNIFI_BASE_URL ||
-    process.env.UNIFI_IP ||
-    process.env.UNIFI_HOST ||
-    process.env.NEXT_PUBLIC_UNIFI_BASE_URL ||
-    process.env.NEXT_PUBLIC_UNIFI_IP ||
-    '';
-  const apiKey = (
-    process.env.UNIFI_API_KEY ||
-    process.env.NEXT_PUBLIC_UNIFI_API_KEY ||
-    searchParams.get('apiKey') ||
-    ''
-  ).trim();
-  const queryConsoleId =
-    searchParams.get('consoleId') ||
-    process.env.UNIFI_CONSOLE_ID ||
-    process.env.NEXT_PUBLIC_UNIFI_CONSOLE_ID ||
-    '';
-  const allowSelfSigned = searchParams.get('allowSelfSigned') !== 'false';
+  const cameraId = (searchParams.get('id') || '').trim();
 
-  if (!cameraId || !apiKey) {
-    return new NextResponse('Missing required parameters: id, apiKey', {
-      status: 400,
+  // Strictly validate cameraId to prevent SSRF / path traversal against api.ui.com
+  if (!cameraId || !/^[a-zA-Z0-9:_-]{1,128}$/.test(cameraId)) {
+    return new NextResponse('Invalid or missing camera id', { status: 400 });
+  }
+
+  // Never accept host, apiKey, consoleId, or allowSelfSigned from client query parameters
+  const host = process.env.UNIFI_BASE_URL || process.env.UNIFI_IP || process.env.UNIFI_HOST || '';
+  const apiKey = (process.env.UNIFI_API_KEY || '').trim();
+  const queryConsoleId = (process.env.UNIFI_CONSOLE_ID || '').trim();
+  const allowSelfSigned = process.env.UNIFI_ALLOW_SELF_SIGNED === 'true';
+
+  if (!apiKey) {
+    return new NextResponse('Snapshot service not configured', {
+      status: 503,
     });
   }
 
   const cleanHost = (host || '').trim().replace(/\/+$/, '');
+  const safeCameraId = encodeURIComponent(cameraId);
 
   // 1. Check in-memory fresh cache (1.5s TTL)
   const now = Date.now();
@@ -171,7 +163,7 @@ export async function GET(req: NextRequest) {
 
       // If we have a consoleId, query snapshot via Cloud Connector
       if (activeConsoleId) {
-        const cloudSnapshotUrl = `https://api.ui.com/v1/connector/consoles/${activeConsoleId}/proxy/protect/integration/v1/cameras/${cameraId}/snapshot`;
+        const cloudSnapshotUrl = `https://api.ui.com/v1/connector/consoles/${encodeURIComponent(activeConsoleId)}/proxy/protect/integration/v1/cameras/${safeCameraId}/snapshot`;
         const cloudResult = await fetchSnapshotBuffer(cloudSnapshotUrl, apiKey, false);
         if (cloudResult && cloudResult.statusCode === 200 && cloudResult.buffer.length > 0) {
           return cloudResult;
@@ -180,14 +172,14 @@ export async function GET(req: NextRequest) {
 
       // 2. Try direct local origin if provided
       if (cleanHost && !cleanHost.includes('api.ui.com')) {
-        const localIntegrationUrl = `${cleanHost}/proxy/protect/integration/v1/cameras/${cameraId}/snapshot`;
+        const localIntegrationUrl = `${cleanHost}/proxy/protect/integration/v1/cameras/${safeCameraId}/snapshot`;
         const localResult = await fetchSnapshotBuffer(localIntegrationUrl, apiKey, allowSelfSigned);
         if (localResult && localResult.statusCode === 200 && localResult.buffer.length > 0) {
           return localResult;
         }
 
         // Fallback legacy local
-        const legacyUrl = `${cleanHost}/proxy/protect/api/cameras/${cameraId}/snapshot`;
+        const legacyUrl = `${cleanHost}/proxy/protect/api/cameras/${safeCameraId}/snapshot`;
         const legacyResult = await fetchSnapshotBuffer(legacyUrl, apiKey, allowSelfSigned);
         if (legacyResult && legacyResult.statusCode === 200 && legacyResult.buffer.length > 0) {
           return legacyResult;
