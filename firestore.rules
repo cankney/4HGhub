@@ -98,22 +98,28 @@ service cloud.firestore {
     // ===============================================================
 
     function isAuthenticated() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null;
     }
 
     function isOwner(userId) {
       return isAuthenticated() && (
         request.auth.uid == userId ||
-        (request.auth.token.email != null && userId == 'email_' + request.auth.token.email)
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email != null &&
+         userId == 'email_' + request.auth.token.email)
       );
     }
 
     function isAdmin() {
       return isAuthenticated() && (
-        (request.auth.token.email != null && request.auth.token.email == 'cole@4hgs.com') ||
+        request.auth.uid == 'XSGpEYIjdaTjxxAuuTZ6chMbe1I2' ||
+        (request.auth.token.email != null &&
+         request.auth.token.email == 'cole@4hgs.com' &&
+         request.auth.token.email_verified == true) ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['Admin', 'El Presidente']) ||
-        (request.auth.token.email != null &&
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email != null &&
          exists(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)) &&
          get(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)).data.get('role', '') in ['Admin', 'El Presidente'])
       );
@@ -142,7 +148,8 @@ service cloud.firestore {
         isAdmin() ||
         (exists(/databases/$(database)/documents/permissions/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/permissions/$(request.auth.uid)).data.get('appIds', []).hasAny([appId])) ||
-        (request.auth.token.email != null &&
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email != null &&
          exists(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)) &&
          get(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)).data.get('appIds', []).hasAny([appId]))
       );
@@ -313,7 +320,10 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId) ||
         isAdmin() ||
-        (isAuthenticated() && resource.data.email == request.auth.token.email);
+        (isAuthenticated() &&
+         request.auth.token.email_verified == true &&
+         request.auth.token.email != null &&
+         resource.data.email == request.auth.token.email);
 
       allow create: if isValidUser(userId) && (
         isAdmin() || (
@@ -322,6 +332,7 @@ service cloud.firestore {
           request.resource.data.id == request.auth.uid &&
           request.resource.data.email == request.auth.token.email && (
             request.resource.data.role == 'Shipping' || (
+              request.auth.token.email_verified == true &&
               request.auth.token.email != null &&
               exists(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)) &&
               request.resource.data.role == get(path('/databases/' + database + '/documents/users/email_' + request.auth.token.email)).data.role
@@ -347,6 +358,8 @@ service cloud.firestore {
       allow read: if isOwner(userId) ||
         isAdmin() ||
         (isAuthenticated() &&
+         request.auth.token.email_verified == true &&
+         request.auth.token.email != null &&
          exists(/databases/$(database)/documents/users/$(userId)) &&
          get(/databases/$(database)/documents/users/$(userId)).data.email == request.auth.token.email);
 
@@ -355,6 +368,7 @@ service cloud.firestore {
           isAuthenticated() &&
           userId == request.auth.uid && (
             request.resource.data.appIds.hasOnly(['catalog', 'ai-troubleshoot']) || (
+              request.auth.token.email_verified == true &&
               request.auth.token.email != null &&
               exists(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)) &&
               request.resource.data.appIds == get(path('/databases/' + database + '/documents/permissions/email_' + request.auth.token.email)).data.appIds

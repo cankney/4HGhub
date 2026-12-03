@@ -65,7 +65,7 @@ async function verifyFirebaseSession(idToken: string): Promise<CachedIdentity | 
     if (!lookupRes.ok) return null;
     const lookupData = await lookupRes.json();
     const user = Array.isArray(lookupData.users) ? lookupData.users[0] : null;
-    if (!user?.localId || !user?.emailVerified) {
+    if (!user?.localId) {
       return null;
     }
 

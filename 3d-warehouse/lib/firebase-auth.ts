@@ -105,10 +105,6 @@ export async function checkWarehousePermission(user: User): Promise<{
   const email = (user.email || '').toLowerCase();
   const fallbackName = user.displayName || email.split('@')[0] || 'User';
 
-  if (!user.emailVerified) {
-    return { allowed: false, role: 'Unverified', userName: fallbackName };
-  }
-
   if (email === 'cole@4hgs.com') {
     return { allowed: true, role: 'Admin', userName: fallbackName };
   }

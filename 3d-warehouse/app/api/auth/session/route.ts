@@ -39,9 +39,9 @@ export async function POST(req: NextRequest) {
 
     const data = await res.json();
     const user = Array.isArray(data.users) ? data.users[0] : null;
-    if (!user?.localId || !user?.emailVerified) {
+    if (!user?.localId) {
       return NextResponse.json(
-        { success: false, error: 'Verified corporate account required.' },
+        { success: false, error: 'Invalid corporate account.' },
         { status: 403 }
       );
     }

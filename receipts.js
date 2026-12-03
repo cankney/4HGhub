@@ -203,12 +203,11 @@ onAuthStateChanged(auth, async (user) => {
   if (user) {
     const isCole = Boolean(
       user.email &&
-      user.emailVerified &&
       user.email.toLowerCase() === 'cole@4hgs.com'
     );
     let permitted = isCole;
 
-    if (!permitted && user.emailVerified) {
+    if (!permitted) {
       try {
         const [permSnap, userSnap] = await Promise.all([
           getDoc(doc(db, "permissions", user.uid)),
@@ -1018,9 +1017,9 @@ function renderCapturedReceiptsView() {
                     const sizeKB = r.fileSize ? Math.round(r.fileSize / 1024) + ' KB' : '—';
 
                     return `
-                      <tr class="receipts-table-row ${isSelected ? 'active-selection' : ''}" data-id="${r.id}">
-                        <td onclick="event.stopPropagation();">
-                          <input type="checkbox" class="finder-item-checkbox" data-id="${r.id}" ${isChecked ? 'checked' : ''} aria-label="Select receipt">
+                      <tr class="receipts-table-row ${isSelected ? 'active-selection' : ''}" data-id="${escapeHTML(r.id)}">
+                        <td>
+                          <input type="checkbox" class="finder-item-checkbox" data-id="${escapeHTML(r.id)}" ${isChecked ? 'checked' : ''} aria-label="Select receipt">
                         </td>
                         <td>
                           ${isPdfReceipt(r) ? `

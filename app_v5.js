@@ -524,7 +524,6 @@ async function loadDatabaseFromFirestore() {
   try {
     const isCole = Boolean(
       auth.currentUser.email &&
-      auth.currentUser.emailVerified &&
       auth.currentUser.email.toLowerCase() === 'cole@4hgs.com'
     );
 
@@ -1215,7 +1214,7 @@ function isCurrentUserAdmin() {
   const activeUser = getActiveUser();
   const isCole = Boolean(
     auth.currentUser &&
-    auth.currentUser.emailVerified &&
+    auth.currentUser.email &&
     auth.currentUser.email.toLowerCase() === 'cole@4hgs.com'
   );
   const role = activeUser ? (activeUser.role || '') : '';
@@ -1302,7 +1301,7 @@ function getIconMarkup(item) {
     const fallbackSvg = SVG_ICONS[item.fallbackIcon] || SVG_ICONS.box;
     if (!safeIconSrc) return fallbackSvg;
     return `
-      <img src="${escapeHTML(safeIconSrc)}" class="app-custom-icon-img" style="width: 100%; height: 100%; object-fit: cover; position: absolute; top: 0; left: 0;" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+      <img src="${escapeHTML(safeIconSrc)}" class="app-custom-icon-img" style="width: 100%; height: 100%; object-fit: cover; position: absolute; top: 0; left: 0;" alt="">
       <div class="app-icon-fallback" style="display:none; width:100%; height:100%; align-items:center; justify-content:center; position:absolute; top:0; left:0;">${fallbackSvg}</div>
     `.trim();
   }
@@ -1311,7 +1310,7 @@ function getIconMarkup(item) {
     const fallbackSvg = SVG_ICONS.favicon || SVG_ICONS.box;
     
     return `
-      <img src="${escapeHTML(directFavicon)}" class="app-favicon-img" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+      <img src="${escapeHTML(directFavicon)}" class="app-favicon-img" alt="">
       <div class="app-icon-fallback" style="display:none; width:100%; height:100%; align-items:center; justify-content:center; position:absolute; top:0; left:0;">${fallbackSvg}</div>
     `.trim();
   }
@@ -7232,6 +7231,17 @@ document.addEventListener('DOMContentLoaded', () => {
   checkReceiptVaultRoute();
   initPwaInstallation();
 
+  // Capture-phase image error fallback (CSP-safe replacement for inline onerror)
+  document.addEventListener('error', (e) => {
+    const target = e.target;
+    if (target && target.tagName === 'IMG' && (target.classList.contains('app-custom-icon-img') || target.classList.contains('app-favicon-img'))) {
+      target.style.display = 'none';
+      if (target.nextElementSibling) {
+        target.nextElementSibling.style.display = 'flex';
+      }
+    }
+  }, true);
+
   // Service Worker registration for PWA installability
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js', { scope: './' })
@@ -8957,9 +8967,9 @@ function renderCapturedReceiptsView() {
                     const sizeKB = receipt.fileSize ? Math.round(receipt.fileSize / 1024) + ' KB' : '—';
 
                     return `
-                      <tr class="receipts-table-row ${isSelected ? 'active-selection' : ''}" data-id="${receipt.id}">
-                        <td onclick="event.stopPropagation();">
-                          <input type="checkbox" class="finder-item-checkbox" data-id="${receipt.id}" ${isChecked ? 'checked' : ''} aria-label="Select receipt">
+                      <tr class="receipts-table-row ${isSelected ? 'active-selection' : ''}" data-id="${rId}">
+                        <td>
+                          <input type="checkbox" class="finder-item-checkbox" data-id="${rId}" ${isChecked ? 'checked' : ''} aria-label="Select receipt">
                         </td>
                         <td>
                           ${isPdfReceipt(receipt) ? `
